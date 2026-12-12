@@ -1,0 +1,432 @@
+diff -ruN a/README.md b/README.md
+--- a/README.md	2026-12-12 22:25:08.645025001 +0000
++++ b/README.md	2026-12-12 22:25:08.646545639 +0000
+@@ -12,9 +12,16 @@
+ - Ручной выбор доступен в одном общем экране из приложения и при настройке виджета: поиск от двух символов, задержка ввода, не более 30 результатов, отдельное состояние «Нет связи» и кнопка повтора.
+ - Если автоматическое определение предлагает другую группу, приложение спрашивает подтверждение и не меняет сохранённый выбор молча.
+ - В кэше хранятся исходные пары (время начала и конца, название, тип, аудитория и преподаватель) и время загрузки. Виджет пересчитывается локально по будильникам на границах пар; во время пары и за час до неё запланировано обновление примерно раз в 5 минут. Android может задерживать такие будильники, особенно в режиме энергосбережения, поэтому точность поминутного таймера офлайн не гарантируется.
+-- Сетевое обновление выполняется через WorkManager примерно раз в 2 часа, пока установлен хотя бы один виджет. Локальная перерисовка использует AlarmManager без exact-разрешений; фактическое время срабатывания может отличаться.
++- Сетевое обновление выполняется через WorkManager примерно раз в 2 часа, пока установлен хотя бы один виджет. Локальная перерисовка использует AlarmManager без exact-разрешений (не будящий телефон тип RTC); фактическое время срабатывания может отличаться.
++- Нажатие на виджет (кроме строки с группой, она открывает личный кабинет) обновляет расписание сразу, внутри самого нажатия, без очереди WorkManager: запросы ограничены 5 секундами, общий дедлайн 8 секунд. Без сети или при сбое виджет показывает последние сохранённые пары с пометкой «Нет связи · данные от …», а повторная попытка ставится в WorkManager и выполнится, когда появится сеть. Состояние «ОБНОВЛЯЮ…» не может зависнуть: через 30 секунд страховочный будильник перерисует виджет из кэша.
+ - Доступны три темы виджета: Silver, Light и Dark.
+ 
++## Диагностика виджета
++
++Все сообщения виджета идут в logcat с тегом `VVGU_WIDGET` (группа поиска: `VVGU_GROUP`). В журнал не пишутся cookies, пароли и содержимое страниц, только названия состояний и тип ошибки.
++
++Если после закрытия клиента виджет перестаёт реагировать на нажатия: на некоторых прошивках (Xiaomi/HyperOS, и подобных) смахивание приложения из списка недавних принудительно останавливает его, и система отменяет все его PendingIntent, в том числе нажатия виджета, до следующего запуска приложения. Это поведение системы, из кода его не исправить. Проверьте: закройте клиент кнопкой «Назад» (а не смахиванием); включите автозапуск, поставьте экономию заряда «Нет ограничений» и закрепите приложение в списке недавних.
++
+ ## Безопасность и данные
+ 
+ Приложение не читает пароль и не получает cookies из WebView. Для определения группы JavaScript временно читает текст выбранных DOM-блоков страницы кабинета; извлечённые кандидаты передаются в публичный справочник групп для точной проверки. Содержимое страницы не сохраняется в настройках или кэше расписания.
+diff -ruN a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+--- a/app/src/main/AndroidManifest.xml	2026-12-12 22:25:08.645073869 +0000
++++ b/app/src/main/AndroidManifest.xml	2026-12-12 22:25:08.646605250 +0000
+@@ -22,6 +22,7 @@
+         <activity
+             android:name=".MainActivity"
+             android:exported="true"
++            android:launchMode="singleTask"
+             android:configChanges="keyboard|keyboardHidden|orientation|screenSize"
+             android:windowSoftInputMode="adjustResize">
+             <intent-filter>
+diff -ruN a/app/src/main/java/ru/vvgu/schedulewidget/ScheduleRefreshReceiver.kt b/app/src/main/java/ru/vvgu/schedulewidget/ScheduleRefreshReceiver.kt
+--- a/app/src/main/java/ru/vvgu/schedulewidget/ScheduleRefreshReceiver.kt	2026-12-12 22:25:08.645151435 +0000
++++ b/app/src/main/java/ru/vvgu/schedulewidget/ScheduleRefreshReceiver.kt	2026-12-12 22:25:08.646711866 +0000
+@@ -5,57 +5,127 @@
+ import android.content.BroadcastReceiver
+ import android.content.Context
+ import android.content.Intent
+-import android.os.Build
+-import androidx.work.OneTimeWorkRequestBuilder
+-import androidx.work.WorkManager
+-import androidx.work.ExistingWorkPolicy
++import android.util.Log
++import java.util.concurrent.Callable
++import java.util.concurrent.Executors
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.TimeoutException
++import java.util.concurrent.atomic.AtomicBoolean
+ 
++/**
++ * Receives two kinds of broadcasts:
++ *  - ACTION_MANUAL_REFRESH: the user tapped the widget;
++ *  - the local re-render alarm (no action): redraw the widget from the cached lessons.
++ *
++ * Neither path depends on WorkManager/JobScheduler to give feedback: both finish inside
++ * the broadcast, so the widget can never be left showing a "refreshing" state that waits
++ * for a job the system decided to postpone.
++ */
+ class ScheduleRefreshReceiver : BroadcastReceiver() {
+     override fun onReceive(context: Context, intent: Intent?) {
++        val app = context.applicationContext
+         if (intent?.action == ACTION_MANUAL_REFRESH) {
+-            ScheduleWidgetProvider.showRefreshing(context)
+-            // A previous failed/retrying request must not block a fresh manual tap.
+-            ScheduleWorker.enqueueNow(context, replace = true)
++            Log.d(TAG, "manual refresh: tap received")
++            handleManualRefresh(app, goAsync())
+             return
+         }
+-        val request = OneTimeWorkRequestBuilder<ScheduleRenderWorker>().build()
+-        WorkManager.getInstance(context).enqueueUniqueWork(
+-            "vvgu_schedule_local_render", ExistingWorkPolicy.REPLACE, request
+-        )
++        // Local re-render: cached data only, no network, a few milliseconds of work.
++        Log.d(TAG, "alarm: local re-render")
++        try {
++            ScheduleWidgetProvider.updateFromCache(app) // also re-arms the next alarm
++        } catch (failure: Exception) {
++            Log.w(TAG, "alarm: re-render failed: ${failure.javaClass.simpleName}")
++        }
++    }
++
++    private fun handleManualRefresh(app: Context, pending: BroadcastReceiver.PendingResult) {
++        // Repeated taps while a refresh is running would only multiply requests to the site.
++        if (!manualRefreshRunning.compareAndSet(false, true)) {
++            Log.d(TAG, "manual refresh: already running, tap ignored")
++            pending.finish()
++            return
++        }
++        // Immediate visual feedback; a failure here must not leave the "running" flag set.
++        runCatching { ScheduleWidgetProvider.showRefreshing(app) }
++        Thread({
++            try {
++                val data = refreshWithDeadline(app)
++                ScheduleWidgetProvider.updateAll(app, data)
++                if (data.needsRetry) {
++                    // Offline or slow network: let WorkManager retry as soon as the network is back.
++                    ScheduleWorker.enqueueNow(app, replace = true)
++                }
++                Log.d(TAG, "manual refresh: done label=${data.label} retryQueued=${data.needsRetry}")
++            } catch (failure: Throwable) {
++                Log.w(TAG, "manual refresh: failed: ${failure.javaClass.simpleName}")
++                runCatching {
++                    ScheduleWidgetProvider.updateAll(app, ScheduleRepository.offlineData(app))
++                    ScheduleWorker.enqueueNow(app, replace = true)
++                }
++            } finally {
++                runCatching { scheduleNextBoundary(app) }
++                manualRefreshRunning.set(false)
++                pending.finish()
++            }
++        }, "vvgu-manual-refresh").start()
++    }
++
++    /** Network refresh with a hard time limit; never throws, always returns something to draw. */
++    private fun refreshWithDeadline(app: Context): ScheduleData {
++        if (!ScheduleWidgetProvider.hasInternet(app)) {
++            Log.d(TAG, "manual refresh: no network, showing cached data")
++            return ScheduleRepository.offlineData(app)
++        }
++        val executor = Executors.newSingleThreadExecutor()
++        val future = executor.submit(Callable { ScheduleRepository.load(app, MANUAL_REQUEST_TIMEOUT_MS) })
++        return try {
++            future.get(MANUAL_DEADLINE_MS, TimeUnit.MILLISECONDS)
++        } catch (_: TimeoutException) {
++            Log.w(TAG, "manual refresh: deadline reached")
++            future.cancel(true)
++            ScheduleRepository.offlineData(app)
++        } finally {
++            executor.shutdown()
++        }
+     }
+ 
+     companion object {
++        private const val TAG = "VVGU_WIDGET"
+         const val ACTION_MANUAL_REFRESH = "ru.vvgu.schedulewidget.ACTION_MANUAL_REFRESH"
++        private const val ALARM_REQUEST_CODE = 721
++        private val manualRefreshRunning = AtomicBoolean(false)
++        // A broadcast must finish quickly; two requests of at most 5 s each, cut off after 8 s.
++        private const val MANUAL_REQUEST_TIMEOUT_MS = 5_000
++        private const val MANUAL_DEADLINE_MS = 8_000L
++
++        private fun alarmIntent(context: Context): PendingIntent = PendingIntent.getBroadcast(
++            context,
++            ALARM_REQUEST_CODE,
++            Intent(context, ScheduleRefreshReceiver::class.java),
++            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
++        )
+ 
+         fun cancel(context: Context) {
+             val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+-            val pending = PendingIntent.getBroadcast(
+-                context,
+-                721,
+-                Intent(context, ScheduleRefreshReceiver::class.java),
+-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+-            )
+-            alarmManager.cancel(pending)
+-            pending.cancel()
++            alarmManager.cancel(alarmIntent(context))
+         }
+ 
+-        fun scheduleNextBoundary(context: Context) {
++        /**
++         * Arms the single re-render alarm. Non-waking type: the redraw happens when the phone
++         * is awake anyway (screen on), so it does not drain the battery during lessons.
++         */
++        fun scheduleAt(context: Context, at: Long) {
+             val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+-            val intent = Intent(context, ScheduleRefreshReceiver::class.java)
+-            val pending = PendingIntent.getBroadcast(
+-                context, 721, intent,
+-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+-            )
++            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC, at, alarmIntent(context))
++        }
++
++        fun scheduleNextBoundary(context: Context) {
+             val at = ScheduleRepository.nextBoundary(context)
+             if (at == null) {
+                 cancel(context)
+                 return
+             }
+-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+-                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
+-            } else {
+-                alarmManager.set(AlarmManager.RTC_WAKEUP, at, pending)
+-            }
++            scheduleAt(context, at)
+         }
+     }
+ }
+diff -ruN a/app/src/main/java/ru/vvgu/schedulewidget/ScheduleRepository.kt b/app/src/main/java/ru/vvgu/schedulewidget/ScheduleRepository.kt
+--- a/app/src/main/java/ru/vvgu/schedulewidget/ScheduleRepository.kt	2026-12-12 22:25:08.645165727 +0000
++++ b/app/src/main/java/ru/vvgu/schedulewidget/ScheduleRepository.kt	2026-12-12 22:25:08.646726310 +0000
+@@ -34,7 +34,9 @@
+     val nextMeta: String = "",
+     val progress: Int = 0,
+     val error: Boolean = false,
+-    val updatedLabel: String = "ВВГУ • открыть личный кабинет"
++    val updatedLabel: String = "ВВГУ • открыть личный кабинет",
++    /** The network refresh failed; the caller should schedule a retry. */
++    val needsRetry: Boolean = false
+ )
+ 
+ object ScheduleRepository {
+@@ -62,7 +64,7 @@
+         }
+     }
+ 
+-    fun load(context: Context): ScheduleData {
++    fun load(context: Context, timeoutMs: Int? = null): ScheduleData {
+         val prefs = context.getSharedPreferences(GROUP_PREFS, Context.MODE_PRIVATE)
+         val groupName = prefs.getString(GROUP_KEY, null)?.trim().orEmpty()
+         if (groupName.isBlank()) return ScheduleData(
+@@ -71,14 +73,18 @@
+         )
+ 
+         return try {
+-            val lessons = loadLessonsFromNetwork(groupName)
++            val lessons = loadLessonsFromNetwork(groupName, timeoutMs)
+             saveCache(context, groupName, lessons)
+             buildWidget(lessons, Date()).copy(updatedLabel = "Обновлено • ${hm.get().format(Date())} · ↻")
+         } catch (failure: Exception) {
+             when (failure) {
+-                is GroupNotFoundException, is ScheduleNotFoundException -> failureData(failure)
+-                else -> cached(context, groupName)?.copy(updatedLabel = "Данные от ${cachedAtLabel(context, groupName)} · ↻")
+-                    ?: failureData(failure)
++                is GroupNotFoundException -> failureData(failure)
++                // The site answered but the schedule could not be read: keep showing the
++                // last good schedule instead of replacing it with an error.
++                is ScheduleNotFoundException -> cached(context, groupName)?.copy(
++                    updatedLabel = "Расписание не найдено · данные от ${cachedAtLabel(context, groupName)} · ↻"
++                ) ?: failureData(failure)
++                else -> offlineData(context)
+             }
+         }
+     }
+@@ -113,20 +119,20 @@
+     fun sameGroup(first: String, second: String): Boolean =
+         normalize(first) == normalize(second)
+ 
+-    private fun fetchGroupEntries(substr: String): List<JSONObject> {
++    private fun fetchGroupEntries(substr: String, timeoutMs: Int? = null): List<JSONObject> {
+         val encoded = URLEncoder.encode(substr, "UTF-8")
+         val searchUrl = "$BASE/local/controllers/getFilterValues.php?substr=$encoded&hlBlockId=46&hlBlockFieldName=UF_GROUP_NAME&hlBlockFieldId=UF_GROUP_ID"
+         val searchText = Jsoup.connect(searchUrl).ignoreContentType(true)
+             .header("Accept", "application/json")
+             .userAgent("Mozilla/5.0 (Android) VVGU-Schedule-Widget/${BuildConfig.VERSION_NAME}")
+-            .timeout(20000).execute().body()
++            .timeout(timeoutMs ?: 20000).execute().body()
+         val groups = extractArray(searchText, "data")
+             ?: throw JSONException("Неожиданный ответ при поиске группы")
+         return (0 until groups.length()).mapNotNull { groups.optJSONObject(it) }
+     }
+ 
+-    private fun loadLessonsFromNetwork(groupName: String): List<Lesson> {
+-        val group = fetchGroupEntries(groupName)
++    private fun loadLessonsFromNetwork(groupName: String, timeoutMs: Int? = null): List<Lesson> {
++        val group = fetchGroupEntries(groupName, timeoutMs)
+             .firstOrNull { normalize(it.optString("value")) == normalize(groupName) }
+             ?: throw GroupNotFoundException()
+ 
+@@ -144,7 +150,7 @@
+             .header("Accept", "text/html, */*")
+             .header("Content-Type", "application/json; charset=utf-8")
+             .userAgent("Mozilla/5.0 (Android) VVGU-Schedule-Widget/${BuildConfig.VERSION_NAME}")
+-            .timeout(25000)
++            .timeout(timeoutMs ?: 25000)
+             .requestBody(payload.toString())
+             .execute().body()
+         if (raw.isBlank()) throw ScheduleNotFoundException()
+@@ -235,10 +241,26 @@
+             "НЕТ СВЯЗИ",
+             title = "Не удалось загрузить расписание",
+             teacher = "Проверь подключение к интернету",
+-            error = true
++            error = true,
++            needsRetry = true
+         )
+     }
+ 
++    /**
++     * What the widget shows when the network is unavailable or a refresh did not finish:
++     * the last good schedule (recalculated for the current time) with an honest label,
++     * or the "no connection" state if nothing is cached yet.
++     */
++    fun offlineData(context: Context): ScheduleData {
++        val group = context.getSharedPreferences(GROUP_PREFS, Context.MODE_PRIVATE)
++            .getString(GROUP_KEY, null)?.trim().orEmpty()
++        val lastGood = if (group.isBlank()) null else cached(context, group)
++        return lastGood?.copy(
++            updatedLabel = "Нет связи · данные от ${cachedAtLabel(context, group)} · ↻",
++            needsRetry = true
++        ) ?: failureData(java.io.IOException("offline"))
++    }
++
+     private fun cachedAtLabel(context: Context, groupName: String): String {
+         val fetchedAt = readCachedLessons(context, groupName)?.second ?: return "—"
+         return hm.get().format(Date(fetchedAt))
+diff -ruN a/app/src/main/java/ru/vvgu/schedulewidget/ScheduleWidgetProvider.kt b/app/src/main/java/ru/vvgu/schedulewidget/ScheduleWidgetProvider.kt
+--- a/app/src/main/java/ru/vvgu/schedulewidget/ScheduleWidgetProvider.kt	2026-12-12 22:25:08.645176078 +0000
++++ b/app/src/main/java/ru/vvgu/schedulewidget/ScheduleWidgetProvider.kt	2026-12-12 22:25:08.646743009 +0000
+@@ -7,6 +7,7 @@
+ import android.content.Context
+ import android.content.Intent
+ import android.graphics.Color
++import android.util.Log
+ import android.widget.RemoteViews
+ 
+ class ScheduleWidgetProvider : AppWidgetProvider() {
+@@ -30,6 +31,7 @@
+     }
+ 
+     companion object {
++        private const val TAG = "VVGU_WIDGET"
+         private data class Palette(val background: Int, val primary: Int, val secondary: Int, val muted: Int, val divider: Int)
+         private fun palette(context: Context): Palette {
+             return when (context.getSharedPreferences("vvsu_settings", Context.MODE_PRIVATE)
+@@ -40,14 +42,13 @@
+             }
+         }
+ 
++        /**
++         * Full re-render instead of partiallyUpdateAppWidget: a complete update re-registers every
++         * tap handler together with the new colors, so a theme change cannot leave the widget
++         * with stale or missing click actions.
++         */
+         fun applySavedTheme(context: Context) {
+-            val manager = AppWidgetManager.getInstance(context)
+-            val ids = manager.getAppWidgetIds(ComponentName(context, ScheduleWidgetProvider::class.java))
+-            ids.forEach { id ->
+-                val views = RemoteViews(context.packageName, R.layout.widget_schedule)
+-                applyPalette(context, views)
+-                manager.partiallyUpdateAppWidget(id, views)
+-            }
++            updateFromCache(context)
+         }
+ 
+         fun updateFromCache(context: Context) {
+@@ -74,7 +75,7 @@
+             }
+         }
+ 
+-        private fun hasInternet(context: Context): Boolean {
++        fun hasInternet(context: Context): Boolean {
+             val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+             val network = manager.activeNetwork ?: return false
+             val capabilities = manager.getNetworkCapabilities(network) ?: return false
+@@ -91,6 +92,9 @@
+                 updatedLabel = "Подключаюсь к сайту…"
+             )
+             updateAll(context, data)
++            // Safety net: if the process is killed before the refresh finishes, this alarm
++            // redraws the widget from the cache so "ОБНОВЛЯЮ…" cannot stay on screen forever.
++            ScheduleRefreshReceiver.scheduleAt(context, System.currentTimeMillis() + 30_000L)
+         }
+ 
+         fun updateWidget(context: Context, appWidgetId: Int) {
+@@ -145,6 +149,7 @@
+             views.setProgressBar(R.id.progress, 100, data.progress, false)
+             views.setTextViewText(R.id.updated, data.updatedLabel)
+             applyPalette(context, views)
++            Log.d(TAG, "render id=$id label=${data.label} error=${data.error}")
+             val needsGroupSelection = group.isNullOrBlank() || data.label == "ГРУППА НЕ НАЙДЕНА" || data.label == "ВЫБЕРИ ГРУППУ"
+             val intent = Intent(context, if (needsGroupSelection) GroupConfigActivity::class.java else MainActivity::class.java)
+             if (needsGroupSelection) intent.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+diff -ruN a/app/src/main/java/ru/vvgu/schedulewidget/ScheduleWorker.kt b/app/src/main/java/ru/vvgu/schedulewidget/ScheduleWorker.kt
+--- a/app/src/main/java/ru/vvgu/schedulewidget/ScheduleWorker.kt	2026-12-12 22:25:08.645192212 +0000
++++ b/app/src/main/java/ru/vvgu/schedulewidget/ScheduleWorker.kt	2026-12-12 22:25:08.646752424 +0000
+@@ -1,6 +1,7 @@
+ package ru.vvgu.schedulewidget
+ 
+ import android.content.Context
++import android.util.Log
+ import androidx.work.Constraints
+ import androidx.work.CoroutineWorker
+ import androidx.work.ExistingPeriodicWorkPolicy
+@@ -16,26 +17,33 @@
+     override suspend fun doWork(): Result {
+         val prefs = applicationContext.getSharedPreferences("vvsu_settings", Context.MODE_PRIVATE)
+         val requestedGroup = prefs.getString("student_group", null).orEmpty()
++        Log.d(TAG, "worker start attempt=$runAttemptCount")
+         return try {
+             val data = ScheduleRepository.load(applicationContext)
+             val activeGroup = prefs.getString("student_group", null).orEmpty()
+-            if (activeGroup != requestedGroup) return Result.success()
+-            ScheduleWidgetProvider.updateAll(applicationContext, data)
+-            if (data.error) {
+-                ScheduleRefreshReceiver.cancel(applicationContext)
+-                if (data.label == "НЕТ СВЯЗИ") Result.retry() else Result.success()
+-            } else {
+-                ScheduleRefreshReceiver.scheduleNextBoundary(applicationContext)
+-                Result.success()
++            if (activeGroup != requestedGroup) {
++                Log.d(TAG, "worker: group changed while loading, result dropped")
++                return Result.success()
+             }
++            ScheduleWidgetProvider.updateAll(applicationContext, data)
++            // The local re-render alarm depends only on the cached lessons, so it must be
++            // (re)armed even when the refresh failed; it cancels itself when nothing is cached.
++            ScheduleRefreshReceiver.scheduleNextBoundary(applicationContext)
++            // A refresh that failed on the network while an older schedule is still shown
++            // (error == false) must be retried as well.
++            val retry = data.needsRetry || data.label == "НЕТ СВЯЗИ"
++            Log.d(TAG, "worker done label=${data.label} retry=$retry")
++            if (retry) Result.retry() else Result.success()
+         } catch (failure: Exception) {
+-            ScheduleWidgetProvider.updateAll(applicationContext, ScheduleRepository.failureData(failure))
+-            ScheduleRefreshReceiver.cancel(applicationContext)
++            Log.w(TAG, "worker failed: ${failure.javaClass.simpleName}")
++            ScheduleWidgetProvider.updateAll(applicationContext, ScheduleRepository.offlineData(applicationContext))
++            ScheduleRefreshReceiver.scheduleNextBoundary(applicationContext)
+             Result.retry()
+         }
+     }
+ 
+     companion object {
++        private const val TAG = "VVGU_WIDGET"
+         private const val PERIODIC_WORK_NAME = "vvgu_schedule"
+         private const val ONE_TIME_WORK_NAME = "vvgu_schedule_now"
+ 
+@@ -44,7 +52,7 @@
+             .build()
+ 
+         fun enqueuePeriodic(context: Context) {
+-            val request = PeriodicWorkRequestBuilder<ScheduleWorker>(15, TimeUnit.MINUTES)
++            val request = PeriodicWorkRequestBuilder<ScheduleWorker>(2, TimeUnit.HOURS)
+                 .setConstraints(networkConstraints())
+                 .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                 .build()
