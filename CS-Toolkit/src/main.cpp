@@ -780,11 +780,14 @@ void HudStudioTab() {
     const ImU32 edge = g_hudStyle == 2 ? IM_COL32(160,170,180,(int)(100*g_hudOpacity)) :
                                          IM_COL32(155,166,180,(int)(190*g_hudOpacity));
     const float s = g_hudScale;
+    // Scale the complete HUD layout around the preview center, not just the bomb glyph.
+    auto sx = [&](float x) { return 0.5f + (x - 0.5f) * s; };
+    auto sy = [&](float y) { return 0.5f + (y - 0.5f) * s; };
     auto panel = [&](float x1, float y1, float x2, float y2) {
-        DrawHudPanel(d, ImVec2(p.x+x1*w,p.y+y1*h), ImVec2(p.x+x2*w,p.y+y2*h), fill, edge, 6.0f*s);
+        DrawHudPanel(d, ImVec2(p.x+sx(x1)*w,p.y+sy(y1)*h), ImVec2(p.x+sx(x2)*w,p.y+sy(y2)*h), fill, edge, 6.0f*s);
     };
     auto label = [&](float x, float y, const char* value, ImU32 color=IM_COL32(238,241,245,255)) {
-        d->AddText(nullptr, 0, ImVec2(p.x+x*w,p.y+y*h), color, value);
+        d->AddText(ImGui::GetFont(), ImGui::GetFontSize()*s, ImVec2(p.x+sx(x)*w,p.y+sy(y)*h), color, value);
     };
 
     if (g_hudFps || g_hudPing) {
@@ -814,8 +817,8 @@ void HudStudioTab() {
     }
 
     if (g_hudRadar) {
-        const ImVec2 rc(p.x + 0.105f*w, p.y + 0.355f*h);
-        const float rr = 0.078f*w;
+        const ImVec2 rc(p.x + sx(0.105f)*w, p.y + sy(0.355f)*h);
+        const float rr = 0.078f*w*s;
         d->AddCircleFilled(rc, rr, IM_COL32(13,17,20,220), 40);
         d->AddCircle(rc, rr, edge, 40, 1.0f);
         d->AddLine(ImVec2(rc.x-rr*0.78f,rc.y),ImVec2(rc.x+rr*0.78f,rc.y),IM_COL32(150,160,170,75));
@@ -832,7 +835,7 @@ void HudStudioTab() {
 
     if (g_hudBomb) {
         // Original CS-style bomb silhouette, restyled to match the custom HUD.
-        const ImVec2 b(p.x+0.035f*w,p.y+0.765f*h);
+        const ImVec2 b(p.x+sx(0.035f)*w,p.y+sy(0.765f)*h);
         const float z = 1.0f*s;
         d->AddRectFilled(ImVec2(b.x+5*z,b.y+8*z),ImVec2(b.x+25*z,b.y+25*z),fill,3*z);
         d->AddRect(ImVec2(b.x+5*z,b.y+8*z),ImVec2(b.x+25*z,b.y+25*z),accent,3*z,0,1.4f*z);
@@ -857,8 +860,8 @@ void HudStudioTab() {
     if (ImGui::Combo(T("Стиль"),&g_hudStyle,styles,IM_ARRAYSIZE(styles))) SaveExtras();
     const char* accents[] = {T("Серебро"), T("Ледяной голубой"), T("Янтарный")};
     if (ImGui::Combo(T("Акцентный цвет"),&g_hudAccent,accents,IM_ARRAYSIZE(accents))) SaveExtras();
-    ImGui::SliderFloat(T("Масштаб значка и скругления"),&g_hudScale,0.75f,1.35f,"%.2f");
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", T("Меняет размер значка бомбы и скругление панелей в предпросмотре. Не масштабирует весь HUD."));
+    ImGui::SliderFloat(T("Масштаб HUD"),&g_hudScale,0.75f,1.35f,"%.2f");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", T("Масштабирует все элементы HUD в предпросмотре: панели, текст, радар и значок бомбы."));
     if (ImGui::IsItemDeactivatedAfterEdit()) SaveExtras();
     ImGui::SliderFloat(T("Непрозрачность панелей"),&g_hudOpacity,0.35f,1.0f,"%.2f");
     if (ImGui::IsItemDeactivatedAfterEdit()) SaveExtras();
