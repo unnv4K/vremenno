@@ -293,13 +293,23 @@ void DemosTab() {
     static std::wstring scanned;
     const std::wstring exe = Primary();
     if (exe.empty()) { ImGui::TextDisabled(T("Добавьте версию игры на главной.")); return; }
+    const fs::path demoDir = fs::path(exe).parent_path() / L"cstrike";
     if (ImGui::Button(T("Обновить список")) || scanned != exe) {
         scanned = exe; demos.clear();
         std::error_code ec;
-        for (fs::directory_iterator it(fs::path(exe).parent_path() / L"cstrike", ec), end; !ec && it != end; it.increment(ec))
+        for (fs::directory_iterator it(demoDir, ec), end; !ec && it != end; it.increment(ec))
             if (_wcsicmp(it->path().extension().c_str(), L".dem") == 0) demos.push_back({it->last_write_time(ec), it->path()});
         std::sort(demos.rbegin(), demos.rend());
     }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(T("Открыть папку игры"))) ShellExecuteW(nullptr, L"open", demoDir.c_str(), nullptr, nullptr, SW_SHOW);
+    ImGui::TextDisabled(T("Папка записей:"));
+    ImGui::TextWrapped("%ls", demoDir.c_str());
+    ImGui::Text(T("Найдено демок: %d"), (int)demos.size());
+    ImGui::TextWrapped("%s", T("Демозаписи CS 1.6 — это файлы .dem в папке cstrike выбранной установки."));
+    ImGui::TextWrapped("%s", T("Для записи откройте консоль игры и введите: record имя_демо. Чтобы закончить запись, введите: stop."));
+    ImGui::TextWrapped("%s", T("Для просмотра используется команда playdemo; после записи нажмите «Обновить список»."));
+    ImGui::Separator();
     for (size_t i = 0; i < demos.size(); ++i) {
         const fs::path demo = demos[i].second;
         const std::wstring name = demo.filename().wstring();
