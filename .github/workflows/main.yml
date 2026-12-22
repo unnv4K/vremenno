@@ -1,0 +1,16 @@
+name: CS Toolkit build
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S CS-Toolkit -B build -A x64
+      - run: cmake --build build --config Release --parallel
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CS-Toolkit-Windows-x64
+          path: build/Release/CS-Toolkit.exe
+          if-no-files-found: error
