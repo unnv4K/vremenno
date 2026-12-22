@@ -31,6 +31,7 @@ const char* T(const char* ru) {
     {"Серверы", "Сервери", "Servers"},
     {"Демки", "Демки", "Demos"},
     {"Папка записей:", "Папка записів:", "Demo folder:"},
+    {"Открыть папку демок", "Відкрити папку демок", "Open demos folder"},
     {"Найдено демок: %d", "Знайдено демок: %d", "Demos found: %d"},
     {"Демозаписи CS 1.6 — это файлы .dem в папке cstrike выбранной установки.", "Демозаписи CS 1.6 — це файли .dem у папці cstrike вибраної інсталяції.", "CS 1.6 demos are .dem files stored in the selected installation's cstrike folder."},
     {"Для записи откройте консоль игры и введите: record имя_демо. Чтобы закончить запись, введите: stop.", "Для запису відкрийте консоль гри та введіть: record ім’я_демо. Щоб завершити запис, введіть: stop.", "To record, open the in-game console and enter: record demo_name. To finish recording, enter: stop."},
