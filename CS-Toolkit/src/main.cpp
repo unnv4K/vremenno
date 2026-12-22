@@ -752,106 +752,103 @@ void DrawHudPanel(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 fill, ImU32 edge, fl
 }
 void HudStudioTab() {
     ImGui::Text("HUD STUDIO");
-    ImGui::TextDisabled("Visual layout editor  //  4:3 reference canvas  //  Demo values");
+    ImGui::TextDisabled("4:3 layout preview  //  800 x 600 reference");
     ImGui::Separator();
+
     const float avail = ImGui::GetContentRegionAvail().x;
     const float previewW = std::min(560.0f, avail * 0.64f);
     ImGui::BeginChild("hud_preview_area", ImVec2(previewW, 0), ImGuiChildFlags_Borders);
-    ImGui::TextDisabled("LIVE PREVIEW  •  4:3");
+    ImGui::TextDisabled("LAYOUT PREVIEW  •  SAMPLE VALUES");
     const float w = std::max(320.0f, ImGui::GetContentRegionAvail().x - 12.0f);
     const float h = w * 0.75f;
     const ImVec2 p = ImGui::GetCursorScreenPos();
     const ImVec2 q(p.x + w, p.y + h);
     ImDrawList* d = ImGui::GetWindowDrawList();
-    d->AddRectFilled(p, q, IM_COL32(29,32,36,255), 5.0f);
+
+    d->AddRectFilled(p, q, IM_COL32(23,26,30,255), 5.0f);
     d->AddRect(p, q, IM_COL32(100,108,118,180), 5.0f, 0, 1.0f);
-    // Neutral preview canvas: no invented gameplay screenshot or game-state data.
-    d->AddLine(ImVec2(p.x + w*0.08f, p.y + h*0.78f), ImVec2(p.x + w*0.92f, p.y + h*0.78f), IM_COL32(90,96,104,75), 1.0f);
-    d->AddText(ImVec2(p.x + 14, p.y + h*0.48f), IM_COL32(140,148,158,150), "4:3 HUD LAYOUT PREVIEW");
-    const ImU32 accent = g_hudAccent == 1 ? IM_COL32(72,190,224,255) : g_hudAccent == 2 ? IM_COL32(220,165,82,255) : IM_COL32(190,198,208,255);
-    const ImU32 fill = g_hudStyle == 1 ? IM_COL32(18,20,22,(int)(235*g_hudOpacity)) : IM_COL32(12,15,19,(int)(225*g_hudOpacity));
-    const ImU32 edge = g_hudStyle == 2 ? IM_COL32(160,170,180,(int)(100*g_hudOpacity)) : IM_COL32(155,166,180,(int)(190*g_hudOpacity));
+    for (int i = 1; i < 4; ++i) {
+        const float yy = p.y + h * (0.20f * i);
+        d->AddLine(ImVec2(p.x + 8.0f, yy), ImVec2(q.x - 8.0f, yy), IM_COL32(120,130,142,13), 1.0f);
+    }
+
+    const ImU32 accent = g_hudAccent == 1 ? IM_COL32(72,190,224,255) :
+                         g_hudAccent == 2 ? IM_COL32(220,165,82,255) :
+                                            IM_COL32(190,198,208,255);
+    const ImU32 fill = g_hudStyle == 1 ? IM_COL32(18,20,22,(int)(235*g_hudOpacity)) :
+                                         IM_COL32(12,15,19,(int)(225*g_hudOpacity));
+    const ImU32 edge = g_hudStyle == 2 ? IM_COL32(160,170,180,(int)(100*g_hudOpacity)) :
+                                         IM_COL32(155,166,180,(int)(190*g_hudOpacity));
     const float s = g_hudScale;
-    auto panel = [&](float x1,float y1,float x2,float y2) {
+    auto panel = [&](float x1, float y1, float x2, float y2) {
         DrawHudPanel(d, ImVec2(p.x+x1*w,p.y+y1*h), ImVec2(p.x+x2*w,p.y+y2*h), fill, edge, 6.0f*s);
     };
-    auto label = [&](float x,float y,const char* text,ImU32 color=IM_COL32(238,241,245,255)) {
-        d->AddText(nullptr, 0, ImVec2(p.x+x*w,p.y+y*h), color, text);
+    auto label = [&](float x, float y, const char* value, ImU32 color=IM_COL32(238,241,245,255)) {
+        d->AddText(nullptr, 0, ImVec2(p.x+x*w,p.y+y*h), color, value);
     };
+
     if (g_hudFps || g_hudPing) {
-        panel(0.025f,0.025f,0.34f,0.105f);
-        std::string net;
-        if(g_hudFps) net += "FPS 299";
-        if(g_hudFps && g_hudPing) net += "   ";
-        if(g_hudPing) net += "PING 23";
-        label(0.045f,0.047f,net.c_str(),accent);
+        panel(0.025f,0.035f,0.34f,0.125f);
+        std::string metrics;
+        if (g_hudFps) metrics += "FPS  299";
+        if (g_hudFps && g_hudPing) metrics += "     ";
+        if (g_hudPing) metrics += "PING  23";
+        label(0.050f,0.066f,metrics.c_str(),accent);
     }
-    if(g_hudRadar) {
-        const float cx=p.x+0.13f*w, cy=p.y+0.25f*h, r=0.105f*w;
-        d->AddCircleFilled(ImVec2(cx,cy),r,IM_COL32(5,7,10,(int)(235*g_hudOpacity)),48);
-        d->AddCircle(ImVec2(cx,cy),r,edge,48,1.3f);
-        d->AddLine(ImVec2(cx-r,cy),ImVec2(cx+r,cy),IM_COL32(130,140,150,90),1);
-        d->AddLine(ImVec2(cx,cy-r),ImVec2(cx,cy+r),IM_COL32(130,140,150,90),1);
+
+    if (g_hudScore || g_hudTimer) {
+        panel(0.365f,0.035f,0.635f,0.135f);
+        std::string round;
+        if (g_hudScore) round = "CT  0     0  T";
+        if (g_hudTimer) round += (g_hudScore ? "     " : "") + std::string("1:42");
+        label(0.395f,0.078f,round.c_str(),accent);
     }
-    if(g_hudScore || g_hudTimer) {
-        panel(0.35f,0.025f,0.65f,0.12f);
-        std::string score = g_hudScore ? "CT  0" : "";
-        if(g_hudTimer) score += (g_hudScore ? "     " : "") + std::string("1:42");
-        if(g_hudScore) score += "     0  T";
-        label(0.385f,0.055f,score.c_str(),accent);
-    }
-    if(g_hudBomb) { panel(0.025f,0.78f,0.105f,0.89f); label(0.048f,0.81f,"BOMB",accent); }
-    if(g_hudArmor || g_hudHealth) {
-        panel(0.025f,0.90f,0.43f,0.985f);
+
+    if (g_hudArmor || g_hudHealth) {
+        panel(0.025f,0.865f,0.445f,0.975f);
         std::string status;
-        if(g_hudArmor) status += "ARMOR 100";
-        if(g_hudArmor && g_hudHealth) status += "    ";
-        if(g_hudHealth) status += "HEALTH 100";
-        label(0.05f,0.925f,status.c_str());
+        if (g_hudArmor) status += "ARMOR  100";
+        if (g_hudArmor && g_hudHealth) status += "       ";
+        if (g_hudHealth) status += "HEALTH  100";
+        label(0.055f,0.902f,status.c_str());
     }
-    if(g_hudMoney || g_hudAmmo || g_hudWeapon) {
-        panel(0.73f,0.80f,0.975f,0.985f);
-        if(g_hudMoney) label(0.76f,0.82f,"$ 800",accent);
-        if(g_hudAmmo) label(0.76f,0.875f,"30  |  90");
-        if(g_hudWeapon) label(0.76f,0.93f,"AK-47");
-    }
+
     ImGui::Dummy(ImVec2(w,h));
-    ImGui::TextDisabled("The preview uses sample values; live game integration is a separate stage.");
+    ImGui::TextDisabled("Static sample values. This editor is not connected to live CS 1.6 data.");
     ImGui::EndChild();
+
     ImGui::SameLine();
     ImGui::BeginChild("hud_controls", ImVec2(0,0), ImGuiChildFlags_Borders);
     ImGui::Text("APPEARANCE");
     const char* styles[] = {"Graphite", "Classic", "Minimal"};
-    if(ImGui::Combo("Theme",&g_hudStyle,styles,IM_ARRAYSIZE(styles))) SaveExtras();
+    if (ImGui::Combo("Theme",&g_hudStyle,styles,IM_ARRAYSIZE(styles))) SaveExtras();
     const char* accents[] = {"Silver","Arctic Cyan","Amber"};
-    if(ImGui::Combo("Accent",&g_hudAccent,accents,IM_ARRAYSIZE(accents))) SaveExtras();
+    if (ImGui::Combo("Accent",&g_hudAccent,accents,IM_ARRAYSIZE(accents))) SaveExtras();
     ImGui::SliderFloat("Panel scale",&g_hudScale,0.75f,1.35f,"%.2f");
-    if(ImGui::IsItemDeactivatedAfterEdit()) SaveExtras();
+    if (ImGui::IsItemDeactivatedAfterEdit()) SaveExtras();
     ImGui::SliderFloat("Transparency",&g_hudOpacity,0.35f,1.0f,"%.2f");
-    if(ImGui::IsItemDeactivatedAfterEdit()) SaveExtras();
+    if (ImGui::IsItemDeactivatedAfterEdit()) SaveExtras();
+
     ImGui::Separator();
-    ImGui::Text("HUD ELEMENTS");
-    auto toggle = [](const char* name, bool& value) { if(ImGui::Checkbox(name,&value)) SaveExtras(); };
-    toggle("Radar",g_hudRadar);
+    ImGui::Text("DISPLAY ELEMENTS");
+    auto toggle = [](const char* name, bool& value) {
+        if (ImGui::Checkbox(name,&value)) SaveExtras();
+    };
     toggle("FPS",g_hudFps);
     toggle("Ping",g_hudPing);
-    toggle("Bomb indicator",g_hudBomb);
-    toggle("Armor",g_hudArmor);
-    toggle("Health",g_hudHealth);
-    toggle("Money",g_hudMoney);
-    toggle("Ammo",g_hudAmmo);
-    toggle("Weapon name",g_hudWeapon);
     toggle("Team score",g_hudScore);
     toggle("Round timer",g_hudTimer);
+    toggle("Armor",g_hudArmor);
+    toggle("Health",g_hudHealth);
+
     ImGui::Separator();
-    if(ImGui::Button("Restore HUD defaults")) {
+    if (ImGui::Button("Restore HUD defaults")) {
         g_hudStyle=0; g_hudAccent=0; g_hudScale=1.0f; g_hudOpacity=0.88f;
-        g_hudRadar=g_hudFps=g_hudPing=g_hudBomb=g_hudArmor=g_hudHealth=true;
-        g_hudMoney=g_hudAmmo=g_hudWeapon=g_hudScore=g_hudTimer=true;
+        g_hudFps=g_hudPing=g_hudScore=g_hudTimer=g_hudArmor=g_hudHealth=true;
         SaveExtras();
     }
     ImGui::TextDisabled("Reference resolution: 800 x 600");
-    ImGui::TextDisabled("Your 4:3 image is stretched to the display.");
+    ImGui::TextDisabled("Preview only — no game files are modified.");
     ImGui::EndChild();
 }
 
