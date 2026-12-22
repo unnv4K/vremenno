@@ -157,7 +157,14 @@ const std::vector<std::string>& SystemInfo() {
 }
 void Card(const char* title, float width, float height) {
     ImGui::BeginChild(title, ImVec2(width, height), ImGuiChildFlags_Borders);
-    ImGui::TextUnformatted(title);
+    const ImVec2 p = ImGui::GetWindowPos();
+    const ImVec2 s = ImGui::GetWindowSize();
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImU32 accentLine = IM_COL32((int)(g_themeAccent.x * 255), (int)(g_themeAccent.y * 255),
+                                      (int)(g_themeAccent.z * 255), 105);
+    draw->AddRectFilled(ImVec2(p.x + 12.0f, p.y + 1.0f),
+                        ImVec2(p.x + s.x - 12.0f, p.y + 3.0f), accentLine, 2.0f);
+    ImGui::TextColored(ImVec4(g_themeAccent.x, g_themeAccent.y, g_themeAccent.z, 0.96f), "%s", title);
     ImGui::Separator();
 }
 void DashboardTab() {
