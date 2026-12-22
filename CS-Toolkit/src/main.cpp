@@ -912,7 +912,7 @@ void RenderUI() {
             Fade(6);
             ImGui::Text(T("ИНТЕРФЕЙС"));
             const char* themeNames[] = { "Graphite / Silver", "Arctic Blue", "Emerald", "Violet", "Amber", "Rose" };
-            if (ImGui::Combo("Color theme", &g_themeIndex, themeNames, IM_ARRAYSIZE(themeNames))) {
+            if (ImGui::Combo(T("Цветовая тема"), &g_themeIndex, themeNames, IM_ARRAYSIZE(themeNames))) {
                 ApplyUiTheme();
                 SaveExtras();
             }
