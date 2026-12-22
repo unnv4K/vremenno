@@ -853,9 +853,9 @@ void HudStudioTab() {
     ImGui::SameLine();
     ImGui::BeginChild("hud_controls", ImVec2(0,0), ImGuiChildFlags_Borders);
     ImGui::Text(T("ВНЕШНИЙ ВИД"));
-    const char* styles[] = {"Graphite", "Classic", "Minimal"};
+    const char* styles[] = {T("Графит"), T("Классический"), T("Минимализм")};
     if (ImGui::Combo(T("Стиль"),&g_hudStyle,styles,IM_ARRAYSIZE(styles))) SaveExtras();
-    const char* accents[] = {"Silver","Arctic Cyan","Amber"};
+    const char* accents[] = {T("Серебро"), T("Ледяной голубой"), T("Янтарный")};
     if (ImGui::Combo(T("Акцентный цвет"),&g_hudAccent,accents,IM_ARRAYSIZE(accents))) SaveExtras();
     ImGui::SliderFloat(T("Масштаб значка и скругления"),&g_hudScale,0.75f,1.35f,"%.2f");
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", T("Меняет размер значка бомбы и скругление панелей в предпросмотре. Не масштабирует весь HUD."));
@@ -905,7 +905,7 @@ void RenderUI() {
     ImGui::BeginChild("nav", ImVec2(190*scale, 0), ImGuiChildFlags_Borders);
     ImGui::Text("CS TOOLKIT");
     ImGui::TextDisabled("v0.9.1");
-    const char* pages[] = { T("Главная"), T("Серверы"), T("Демки"), T("Прицел"), T("Цвет"), T("Профили"), T("Скрипты"), T("О программе"), T("Настройки"), T("Конфиги"), "HUD Studio" };
+    const char* pages[] = { T("Главная"), T("Серверы"), T("Демки"), T("Прицел"), T("Цвет"), T("Профили"), T("Скрипты"), T("О программе"), T("Настройки"), T("Конфиги"), T("СТУДИЯ HUD") };
     const int order[] = { 0, 1, 2, 10, 3, 4, 5, 6, 8, 7, 9 };
     for (int n = 0; n < 11; ++n) {
         if (n == 0 || n == 4 || n == 5 || n == 8) {
