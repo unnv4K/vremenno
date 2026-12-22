@@ -813,6 +813,11 @@ void HudStudioTab() {
         label(0.055f,0.902f,status.c_str());
     }
 
+    if (g_hudMoney) {
+        panel(0.79f,0.865f,0.975f,0.975f);
+        label(0.815f,0.902f,"$ 16000",accent);
+    }
+
     ImGui::Dummy(ImVec2(w,h));
     ImGui::TextDisabled("Static sample values. This editor is not connected to live CS 1.6 data.");
     ImGui::EndChild();
@@ -840,6 +845,7 @@ void HudStudioTab() {
     toggle("Round timer",g_hudTimer);
     toggle("Armor",g_hudArmor);
     toggle("Health",g_hudHealth);
+    toggle("Money",g_hudMoney);
 
     ImGui::Separator();
     if (ImGui::Button("Restore HUD defaults")) {
