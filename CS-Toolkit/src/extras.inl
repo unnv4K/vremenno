@@ -302,7 +302,7 @@ void DemosTab() {
         std::sort(demos.rbegin(), demos.rend());
     }
     ImGui::SameLine();
-    if (ImGui::SmallButton(T("Открыть папку игры"))) ShellExecuteW(nullptr, L"open", demoDir.c_str(), nullptr, nullptr, SW_SHOW);
+    if (ImGui::SmallButton(T("Открыть папку демок"))) ShellExecuteW(nullptr, L"open", demoDir.c_str(), nullptr, nullptr, SW_SHOW);
     ImGui::TextDisabled(T("Папка записей:"));
     ImGui::TextWrapped("%ls", demoDir.c_str());
     ImGui::Text(T("Найдено демок: %d"), (int)demos.size());
