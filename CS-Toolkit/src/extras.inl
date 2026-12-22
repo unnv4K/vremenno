@@ -35,6 +35,7 @@ void SaveExtras() {
     for (const auto& v : g_favorites) favorites += v + L";";
     put(L"Versions", versions); put(L"Servers", servers); put(L"Favorites", favorites);
     put(L"Primary", std::to_wstring(g_primary)); put(L"Scale", std::to_wstring(g_uiScale));
+    put(L"Theme", std::to_wstring(g_themeIndex));
 }
 void LoadExtras() {
     WSADATA wsa{};
@@ -48,6 +49,7 @@ void LoadExtras() {
     g_primary = (int)std::wcstol(get(L"Primary").c_str(), nullptr, 10);
     const float scale = std::wcstof(get(L"Scale").c_str(), nullptr);
     if (scale > 0) g_uiScale = std::clamp(scale, 0.8f, 1.5f);
+    g_themeIndex = std::clamp((int)std::wcstol(get(L"Theme").c_str(), nullptr, 10), 0, 5);
     const std::wstring steam = SteamGame();
     if (!steam.empty() && std::none_of(g_versions.begin(), g_versions.end(), [&](const auto& v) { return _wcsicmp(v.c_str(), steam.c_str()) == 0; }))
         g_versions.insert(g_versions.begin(), steam);
