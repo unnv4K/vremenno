@@ -160,6 +160,7 @@ const char* T(const char* ru) {
     {"ПРОГРАММА", "ПРОГРАМА", "APP"},
     {"Игра не запущена", "Гру не запущено", "Game not running"},
     {"Язык", "Мова", "Language"},
+    {"Цветовая тема", "Кольорова тема", "Color theme"},
     };
     if (g_lang) for (const auto& row : table) if (strcmp(row[0], ru) == 0) return row[g_lang];
     return ru;
