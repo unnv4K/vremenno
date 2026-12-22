@@ -36,6 +36,21 @@ void SaveExtras() {
     put(L"Versions", versions); put(L"Servers", servers); put(L"Favorites", favorites);
     put(L"Primary", std::to_wstring(g_primary)); put(L"Scale", std::to_wstring(g_uiScale));
     put(L"Theme", std::to_wstring(g_themeIndex));
+    put(L"HUDStyle", std::to_wstring(g_hudStyle));
+    put(L"HUDAccent", std::to_wstring(g_hudAccent));
+    put(L"HUDScale", std::to_wstring(g_hudScale));
+    put(L"HUDOpacity", std::to_wstring(g_hudOpacity));
+    put(L"HUDRadar", g_hudRadar ? L"1" : L"0");
+    put(L"HUDFPS", g_hudFps ? L"1" : L"0");
+    put(L"HUDPing", g_hudPing ? L"1" : L"0");
+    put(L"HUDBomb", g_hudBomb ? L"1" : L"0");
+    put(L"HUDArmor", g_hudArmor ? L"1" : L"0");
+    put(L"HUDHealth", g_hudHealth ? L"1" : L"0");
+    put(L"HUDMoney", g_hudMoney ? L"1" : L"0");
+    put(L"HUDAmmo", g_hudAmmo ? L"1" : L"0");
+    put(L"HUDWeapon", g_hudWeapon ? L"1" : L"0");
+    put(L"HUDScore", g_hudScore ? L"1" : L"0");
+    put(L"HUDTimer", g_hudTimer ? L"1" : L"0");
 }
 void LoadExtras() {
     WSADATA wsa{};
@@ -50,6 +65,22 @@ void LoadExtras() {
     const float scale = std::wcstof(get(L"Scale").c_str(), nullptr);
     if (scale > 0) g_uiScale = std::clamp(scale, 0.8f, 1.5f);
     g_themeIndex = std::clamp((int)std::wcstol(get(L"Theme").c_str(), nullptr, 10), 0, 5);
+    g_hudStyle = std::clamp((int)std::wcstol(get(L"HUDStyle").c_str(), nullptr, 10), 0, 2);
+    g_hudAccent = std::clamp((int)std::wcstol(get(L"HUDAccent").c_str(), nullptr, 10), 0, 2);
+    const float hudScale = std::wcstof(get(L"HUDScale").c_str(), nullptr);
+    const float hudOpacity = std::wcstof(get(L"HUDOpacity").c_str(), nullptr);
+    if (hudScale > 0) g_hudScale = std::clamp(hudScale, 0.75f, 1.35f);
+    if (hudOpacity > 0) g_hudOpacity = std::clamp(hudOpacity, 0.35f, 1.0f);
+    auto hudBool = [&](const wchar_t* key, bool& value) {
+        wchar_t v[8]{}; GetPrivateProfileStringW(L"Lists", key, L"", v, 8, file.c_str());
+        if (v[0]) value = wcstol(v, nullptr, 10) != 0;
+    };
+    hudBool(L"HUDRadar", g_hudRadar); hudBool(L"HUDFPS", g_hudFps);
+    hudBool(L"HUDPing", g_hudPing); hudBool(L"HUDBomb", g_hudBomb);
+    hudBool(L"HUDArmor", g_hudArmor); hudBool(L"HUDHealth", g_hudHealth);
+    hudBool(L"HUDMoney", g_hudMoney); hudBool(L"HUDAmmo", g_hudAmmo);
+    hudBool(L"HUDWeapon", g_hudWeapon); hudBool(L"HUDScore", g_hudScore);
+    hudBool(L"HUDTimer", g_hudTimer);
     const std::wstring steam = SteamGame();
     if (!steam.empty() && std::none_of(g_versions.begin(), g_versions.end(), [&](const auto& v) { return _wcsicmp(v.c_str(), steam.c_str()) == 0; }))
         g_versions.insert(g_versions.begin(), steam);
