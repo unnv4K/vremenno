@@ -4,6 +4,8 @@
 // 0 Russian, 1 Ukrainian, 2 English. Russian text is the key.
 inline int g_lang = 0;
 const char* T(const char* ru) {
+    // RGB is a standard technical acronym and must stay unchanged in every UI language.
+    if (strcmp(ru, "RGB") == 0) return "RGB";
     static const char* table[][3] = {
     {"Конфиги", "Конфіги", "Configs"},
     {"Добавляйте серверы и заходите на них в один клик.", "Додавайте сервери та заходьте на них в один клік.", "Add servers and join them in one click."},
@@ -28,6 +30,11 @@ const char* T(const char* ru) {
     {"Главная", "Головна", "Home"},
     {"Серверы", "Сервери", "Servers"},
     {"Демки", "Демки", "Demos"},
+    {"Папка записей:", "Папка записів:", "Demo folder:"},
+    {"Найдено демок: %d", "Знайдено демок: %d", "Demos found: %d"},
+    {"Демозаписи CS 1.6 — это файлы .dem в папке cstrike выбранной установки.", "Демозаписи CS 1.6 — це файли .dem у папці cstrike вибраної інсталяції.", "CS 1.6 demos are .dem files stored in the selected installation's cstrike folder."},
+    {"Для записи откройте консоль игры и введите: record имя_демо. Чтобы закончить запись, введите: stop.", "Для запису відкрийте консоль гри та введіть: record ім’я_демо. Щоб завершити запис, введіть: stop.", "To record, open the in-game console and enter: record demo_name. To finish recording, enter: stop."},
+    {"Для просмотра используется команда playdemo; после записи нажмите «Обновить список».", "Для перегляду використовується команда playdemo; після запису натисніть «Обновить список».", "Playback uses the playdemo command. After recording, click Refresh list."},
     {"Прицел", "Приціл", "Crosshair"},
     {"Цвет", "Колір", "Color"},
     {"Профили", "Профілі", "Profiles"},
