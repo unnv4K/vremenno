@@ -825,8 +825,10 @@ void HudStudioTab() {
     if(ImGui::Combo("Theme",&g_hudStyle,styles,IM_ARRAYSIZE(styles))) SaveExtras();
     const char* accents[] = {"Silver","Arctic Cyan","Amber"};
     if(ImGui::Combo("Accent",&g_hudAccent,accents,IM_ARRAYSIZE(accents))) SaveExtras();
-    if(ImGui::SliderFloat("Panel scale",&g_hudScale,0.75f,1.35f,"%.2f")) SaveExtras();
-    if(ImGui::SliderFloat("Transparency",&g_hudOpacity,0.35f,1.0f,"%.2f")) SaveExtras();
+    ImGui::SliderFloat("Panel scale",&g_hudScale,0.75f,1.35f,"%.2f");
+    if(ImGui::IsItemDeactivatedAfterEdit()) SaveExtras();
+    ImGui::SliderFloat("Transparency",&g_hudOpacity,0.35f,1.0f,"%.2f");
+    if(ImGui::IsItemDeactivatedAfterEdit()) SaveExtras();
     ImGui::Separator();
     ImGui::Text("HUD ELEMENTS");
     auto toggle = [](const char* name, bool& value) { if(ImGui::Checkbox(name,&value)) SaveExtras(); };
