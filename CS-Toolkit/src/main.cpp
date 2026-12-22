@@ -751,14 +751,14 @@ void DrawHudPanel(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 fill, ImU32 edge, fl
     dl->AddRect(a, b, edge, rounding, 0, 1.0f);
 }
 void HudStudioTab() {
-    ImGui::Text(T("СТУДІЯ HUD"));
-    ImGui::TextDisabled(T("Попередній перегляд 4:3  //  еталон 800 × 600"));
+    ImGui::Text(T("СТУДИЯ HUD"));
+    ImGui::TextDisabled(T("Предпросмотр 4:3  //  эталон 800 × 600"));
     ImGui::Separator();
 
     const float avail = ImGui::GetContentRegionAvail().x;
     const float previewW = std::min(560.0f, avail * 0.64f);
     ImGui::BeginChild("hud_preview_area", ImVec2(previewW, 0), ImGuiChildFlags_Borders);
-    ImGui::TextDisabled(T("ПЕРЕГЛЯД МАКЕТА  •  ПРИКЛАД ЗНАЧЕНЬ"));
+    ImGui::TextDisabled(T("ПРЕДПРОСМОТР МАКЕТА  •  ПРИМЕР ЗНАЧЕНИЙ"));
     const float w = std::max(320.0f, ImGui::GetContentRegionAvail().x - 12.0f);
     const float h = w * 0.75f;
     const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -847,48 +847,48 @@ void HudStudioTab() {
     }
 
     ImGui::Dummy(ImVec2(w,h));
-    ImGui::TextDisabled(T("Тут показані умовні значення. Редактор поки не отримує дані з гри."));
+    ImGui::TextDisabled(T("Здесь показаны условные значения. Редактор пока не получает данные из игры."));
     ImGui::EndChild();
 
     ImGui::SameLine();
     ImGui::BeginChild("hud_controls", ImVec2(0,0), ImGuiChildFlags_Borders);
-    ImGui::Text(T("ЗОВНІШНІЙ ВИГЛЯД"));
+    ImGui::Text(T("ВНЕШНИЙ ВИД"));
     const char* styles[] = {"Graphite", "Classic", "Minimal"};
     if (ImGui::Combo(T("Стиль"),&g_hudStyle,styles,IM_ARRAYSIZE(styles))) SaveExtras();
     const char* accents[] = {"Silver","Arctic Cyan","Amber"};
-    if (ImGui::Combo(T("Акцентний колір"),&g_hudAccent,accents,IM_ARRAYSIZE(accents))) SaveExtras();
-    ImGui::SliderFloat(T("Масштаб значка та скруглення"),&g_hudScale,0.75f,1.35f,"%.2f");
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", T("Змінює розмір значка бомби та скруглення панелей у попередньому перегляді. Не масштабує весь HUD."));
+    if (ImGui::Combo(T("Акцентный цвет"),&g_hudAccent,accents,IM_ARRAYSIZE(accents))) SaveExtras();
+    ImGui::SliderFloat(T("Масштаб значка и скругления"),&g_hudScale,0.75f,1.35f,"%.2f");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", T("Меняет размер значка бомбы и скругление панелей в предпросмотре. Не масштабирует весь HUD."));
     if (ImGui::IsItemDeactivatedAfterEdit()) SaveExtras();
-    ImGui::SliderFloat(T("Непрозорість панелей"),&g_hudOpacity,0.35f,1.0f,"%.2f");
+    ImGui::SliderFloat(T("Непрозрачность панелей"),&g_hudOpacity,0.35f,1.0f,"%.2f");
     if (ImGui::IsItemDeactivatedAfterEdit()) SaveExtras();
 
     ImGui::Separator();
-    ImGui::Text(T("ЕЛЕМЕНТИ HUD"));
+    ImGui::Text(T("ЭЛЕМЕНТЫ HUD"));
     auto toggle = [](const char* name, bool& value) {
         if (ImGui::Checkbox(name,&value)) SaveExtras();
     };
     toggle(T("FPS"),g_hudFps);
-    toggle(T("Пінг"),g_hudPing);
-    toggle(T("Рахунок команд"),g_hudScore);
-    toggle(T("Таймер раунду"),g_hudTimer);
+    toggle(T("Пинг"),g_hudPing);
+    toggle(T("Счёт команд"),g_hudScore);
+    toggle(T("Таймер раунда"),g_hudTimer);
     toggle(T("Броня"),g_hudArmor);
-    toggle(T("Здоров’я"),g_hudHealth);
-    toggle(T("Гроші"),g_hudMoney);
+    toggle(T("Здоровье"),g_hudHealth);
+    toggle(T("Деньги"),g_hudMoney);
     toggle(T("Радар"),g_hudRadar);
-    toggle(T("Зброя"),g_hudWeapon);
-    toggle(T("Набої"),g_hudAmmo);
-    toggle(T("Іконка бомби (інвентар)"),g_hudBomb);
+    toggle(T("Оружие"),g_hudWeapon);
+    toggle(T("Патроны"),g_hudAmmo);
+    toggle(T("Значок бомбы (инвентарь)"),g_hudBomb);
 
     ImGui::Separator();
-    if (ImGui::Button(T("Відновити стандартні налаштування HUD"))) {
+    if (ImGui::Button(T("Восстановить настройки HUD"))) {
         g_hudStyle=0; g_hudAccent=0; g_hudScale=1.0f; g_hudOpacity=0.88f;
         g_hudFps=g_hudPing=g_hudScore=g_hudTimer=g_hudArmor=g_hudHealth=true;
         g_hudMoney=g_hudRadar=g_hudWeapon=g_hudAmmo=g_hudBomb=true;
         SaveExtras();
     }
-    ImGui::TextDisabled(T("Еталонна роздільна здатність: 800 × 600"));
-    ImGui::TextDisabled(T("Лише попередній перегляд — файли гри не змінюються."));
+    ImGui::TextDisabled(T("Эталонное разрешение: 800 × 600"));
+    ImGui::TextDisabled(T("Только предпросмотр — файлы игры не изменяются."));
     ImGui::EndChild();
 }
 
