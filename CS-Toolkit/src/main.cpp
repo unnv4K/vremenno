@@ -813,6 +813,34 @@ void HudStudioTab() {
         label(0.055f,0.902f,status.c_str());
     }
 
+    if (g_hudRadar) {
+        const ImVec2 rc(p.x + 0.105f*w, p.y + 0.355f*h);
+        const float rr = 0.078f*w;
+        d->AddCircleFilled(rc, rr, IM_COL32(13,17,20,220), 40);
+        d->AddCircle(rc, rr, edge, 40, 1.0f);
+        d->AddLine(ImVec2(rc.x-rr*0.78f,rc.y),ImVec2(rc.x+rr*0.78f,rc.y),IM_COL32(150,160,170,75));
+        d->AddLine(ImVec2(rc.x,rc.y-rr*0.78f),ImVec2(rc.x,rc.y+rr*0.78f),IM_COL32(150,160,170,75));
+        d->AddLine(ImVec2(rc.x,rc.y),ImVec2(rc.x+rr*0.32f,rc.y-rr*0.38f),accent,1.4f);
+        d->AddCircleFilled(rc,2.4f,accent,12);
+    }
+
+    if (g_hudWeapon || g_hudAmmo) {
+        panel(0.70f,0.765f,0.975f,0.835f);
+        if (g_hudWeapon) label(0.725f,0.787f,"AK-47",accent);
+        if (g_hudAmmo) label(g_hudWeapon ? 0.875f : 0.735f,0.787f,"30 / 90");
+    }
+
+    if (g_hudBomb) {
+        // Original CS-style bomb silhouette, restyled to match the custom HUD.
+        const ImVec2 b(p.x+0.035f*w,p.y+0.765f*h);
+        const float z = 1.0f*s;
+        d->AddRectFilled(ImVec2(b.x+5*z,b.y+8*z),ImVec2(b.x+25*z,b.y+25*z),fill,3*z);
+        d->AddRect(ImVec2(b.x+5*z,b.y+8*z),ImVec2(b.x+25*z,b.y+25*z),accent,3*z,0,1.4f*z);
+        d->AddRectFilled(ImVec2(b.x+11*z,b.y+3*z),ImVec2(b.x+19*z,b.y+9*z),accent,1.5f*z);
+        d->AddLine(ImVec2(b.x+15*z,b.y+12*z),ImVec2(b.x+15*z,b.y+21*z),accent,1.3f*z);
+        d->AddLine(ImVec2(b.x+11*z,b.y+16*z),ImVec2(b.x+19*z,b.y+16*z),accent,1.3f*z);
+    }
+
     if (g_hudMoney) {
         panel(0.79f,0.865f,0.975f,0.975f);
         label(0.815f,0.902f,"$ 16000",accent);
@@ -846,11 +874,16 @@ void HudStudioTab() {
     toggle("Armor",g_hudArmor);
     toggle("Health",g_hudHealth);
     toggle("Money",g_hudMoney);
+    toggle("Radar",g_hudRadar);
+    toggle("Weapon",g_hudWeapon);
+    toggle("Ammo",g_hudAmmo);
+    toggle("Bomb icon (inventory)",g_hudBomb);
 
     ImGui::Separator();
     if (ImGui::Button("Restore HUD defaults")) {
         g_hudStyle=0; g_hudAccent=0; g_hudScale=1.0f; g_hudOpacity=0.88f;
         g_hudFps=g_hudPing=g_hudScore=g_hudTimer=g_hudArmor=g_hudHealth=true;
+        g_hudMoney=g_hudRadar=g_hudWeapon=g_hudAmmo=g_hudBomb=true;
         SaveExtras();
     }
     ImGui::TextDisabled("Reference resolution: 800 x 600");
