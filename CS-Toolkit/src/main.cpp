@@ -51,6 +51,8 @@ bool g_overlayEnabled = true;
 bool g_menuVisible = false;
 int g_gameWidth = 0, g_gameHeight = 0;
 bool g_rainbow = false;
+int g_themeIndex = 0;
+ImVec4 g_themeAccent = ImVec4(0.72f, 0.76f, 0.82f, 1.0f);
 bool g_dotEnabled = true;
 bool g_linesEnabled = true;
 bool g_tShape = false;
@@ -669,12 +671,18 @@ bool NavButton(int icon, const char* label, bool active, float scale) {
     const bool hovered = ImGui::IsItemHovered();
     ImDrawList* d = ImGui::GetWindowDrawList();
     const float r = 11*scale, cx = p.x + 22*scale, cy = p.y + size.y/2, u = 7*scale;
-    if (active || hovered) d->AddRectFilled(p, ImVec2(p.x+size.x, p.y+size.y), IM_COL32(200,205,215, active ? 45 : 22), r);
-    if (active) {
-        d->AddRect(p, ImVec2(p.x+size.x, p.y+size.y), IM_COL32(200,205,215,120), r);
-        d->AddRectFilled(ImVec2(p.x+3*scale, cy-u), ImVec2(p.x+6*scale, cy+u), IM_COL32(230,233,240,255), 2*scale);
+    const ImU32 accent = ImGui::ColorConvertFloat4ToU32(g_themeAccent);
+    if (active || hovered) {
+        const ImU32 surface = active
+            ? IM_COL32((int)(g_themeAccent.x*255), (int)(g_themeAccent.y*255), (int)(g_themeAccent.z*255), 42)
+            : IM_COL32(200,205,215,22);
+        d->AddRectFilled(p, ImVec2(p.x+size.x, p.y+size.y), surface, r);
     }
-    const ImU32 c = IM_COL32(215,219,228, active ? 255 : 170);
+    if (active) {
+        d->AddRect(p, ImVec2(p.x+size.x, p.y+size.y), (accent & 0x00FFFFFFu) | 0x70000000u, r);
+        d->AddRectFilled(ImVec2(p.x+3*scale, cy-u), ImVec2(p.x+6*scale, cy+u), accent, 2*scale);
+    }
+    const ImU32 c = active ? accent : IM_COL32(215,219,228,170);
     const float t = 1.6f*scale;
     auto line = [&](float x1, float y1, float x2, float y2) { d->AddLine(ImVec2(cx+x1*u, cy+y1*u), ImVec2(cx+x2*u, cy+y2*u), c, t); };
     switch (icon) {
@@ -692,6 +700,42 @@ bool NavButton(int icon, const char* label, bool active, float scale) {
     d->AddText(ImVec2(p.x+40*scale, cy - ImGui::GetFontSize()/2), c, label);
     ImGui::PopID();
     return clicked;
+}
+
+void ApplyUiTheme() {
+    static const ImVec4 accents[] = {
+        ImVec4(0.72f, 0.76f, 0.82f, 1.0f), // Graphite / silver
+        ImVec4(0.28f, 0.72f, 0.94f, 1.0f), // Arctic blue
+        ImVec4(0.28f, 0.78f, 0.57f, 1.0f), // Emerald
+        ImVec4(0.64f, 0.48f, 0.94f, 1.0f), // Violet
+        ImVec4(0.94f, 0.66f, 0.28f, 1.0f), // Amber
+        ImVec4(0.94f, 0.42f, 0.58f, 1.0f)  // Rose
+    };
+    g_themeIndex = std::clamp(g_themeIndex, 0, 5);
+    g_themeAccent = accents[g_themeIndex];
+    ImGuiStyle& s = ImGui::GetStyle();
+    const ImVec4 accent = g_themeAccent;
+    const ImVec4 soft(accent.x * 0.24f, accent.y * 0.24f, accent.z * 0.24f, 0.88f);
+    const ImVec4 hover(accent.x * 0.34f, accent.y * 0.34f, accent.z * 0.34f, 0.96f);
+    const ImVec4 active(accent.x * 0.48f, accent.y * 0.48f, accent.z * 0.48f, 1.0f);
+    s.Colors[ImGuiCol_Border] = ImVec4(accent.x, accent.y, accent.z, 0.30f);
+    s.Colors[ImGuiCol_Separator] = ImVec4(accent.x, accent.y, accent.z, 0.24f);
+    s.Colors[ImGuiCol_FrameBg] = ImVec4(0.10f, 0.12f, 0.15f, 0.78f);
+    s.Colors[ImGuiCol_FrameBgHovered] = ImVec4(soft.x, soft.y, soft.z, 0.92f);
+    s.Colors[ImGuiCol_FrameBgActive] = ImVec4(hover.x, hover.y, hover.z, 0.96f);
+    s.Colors[ImGuiCol_Button] = soft;
+    s.Colors[ImGuiCol_ButtonHovered] = hover;
+    s.Colors[ImGuiCol_ButtonActive] = active;
+    s.Colors[ImGuiCol_Header] = ImVec4(accent.x, accent.y, accent.z, 0.18f);
+    s.Colors[ImGuiCol_HeaderHovered] = ImVec4(accent.x, accent.y, accent.z, 0.30f);
+    s.Colors[ImGuiCol_HeaderActive] = ImVec4(accent.x, accent.y, accent.z, 0.42f);
+    s.Colors[ImGuiCol_CheckMark] = accent;
+    s.Colors[ImGuiCol_SliderGrab] = ImVec4(accent.x, accent.y, accent.z, 0.76f);
+    s.Colors[ImGuiCol_SliderGrabActive] = accent;
+    s.Colors[ImGuiCol_TextSelectedBg] = ImVec4(accent.x, accent.y, accent.z, 0.32f);
+    s.Colors[ImGuiCol_NavHighlight] = accent;
+    s.Colors[ImGuiCol_ChildBg] = ImVec4(0.16f, 0.18f, 0.21f, 0.24f);
+    s.Colors[ImGuiCol_PopupBg] = ImVec4(0.055f, 0.065f, 0.08f, 0.97f);
 }
 
 void RenderUI() {
@@ -867,6 +911,27 @@ void RenderUI() {
         if (g_page == 8) {
             Fade(6);
             ImGui::Text(T("ИНТЕРФЕЙС"));
+            const char* themeNames[] = { "Graphite / Silver", "Arctic Blue", "Emerald", "Violet", "Amber", "Rose" };
+            if (ImGui::Combo("Color theme", &g_themeIndex, themeNames, IM_ARRAYSIZE(themeNames))) {
+                ApplyUiTheme();
+                SaveExtras();
+            }
+            const ImVec4 themeSwatches[] = {
+                ImVec4(0.72f,0.76f,0.82f,1), ImVec4(0.28f,0.72f,0.94f,1),
+                ImVec4(0.28f,0.78f,0.57f,1), ImVec4(0.64f,0.48f,0.94f,1),
+                ImVec4(0.94f,0.66f,0.28f,1), ImVec4(0.94f,0.42f,0.58f,1)
+            };
+            for (int i = 0; i < IM_ARRAYSIZE(themeSwatches); ++i) {
+                ImGui::PushID(i);
+                if (ImGui::ColorButton("##theme", themeSwatches[i], ImGuiColorEditFlags_NoTooltip, ImVec2(24,24)) && g_themeIndex != i) {
+                    g_themeIndex = i;
+                    ApplyUiTheme();
+                    SaveExtras();
+                }
+                if (i + 1 < IM_ARRAYSIZE(themeSwatches)) ImGui::SameLine();
+                ImGui::PopID();
+            }
+            ImGui::Spacing();
             const char* languages[] = { "Русский", "Українська", "English" };
             if (ImGui::Combo(T("Язык"), &g_lang, languages, 3)) SaveSettings();
             ImGui::SliderFloat(T("Масштаб"), &g_uiScale, 0.8f, 1.5f, "%.2f");
@@ -971,6 +1036,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
     const float dpi = GetDpiForWindow(g_mainWindow) / 96.0f;
     style.FramePadding = ImVec2(14,8); style.ItemSpacing = ImVec2(12,11);
     style.ScaleAllSizes(dpi);
+    ApplyUiTheme();
     // Segoe UI with Cyrillic glyphs, so Russian server names are readable.
     if (GetFileAttributesW(L"C:\\Windows\\Fonts\\segoeui.ttf") != INVALID_FILE_ATTRIBUTES)
         io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 17.0f*dpi, nullptr, io.Fonts->GetGlyphRangesCyrillic());
