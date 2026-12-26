@@ -4,10 +4,12 @@ import queue
 
 import numpy as np
 import sounddevice as sd
+from pedalboard import PitchShift
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QLabel, QPushButton, QComboBox, QSlider, QGroupBox, QMessageBox
+    QLabel, QPushButton, QComboBox, QSlider, QGroupBox, QMessageBox,
+    QTabWidget
 )
 
 APP_VERSION = "0.3.0"
@@ -75,8 +77,14 @@ class AudioEngine:
         self.params = {
             "bass_db": 0.0, "low_mid_db": 0.0, "presence_db": 0.0,
             "treble_db": 0.0, "gate": 0.0, "compress": 0.0,
-            "drive": 0.0, "output": 0.75
+            "drive": 0.0, "output": 0.75,
+            "voice_preset": "OFF", "pitch": 0.0, "voice_intensity": 75.0
         }
+        self.pitch_plugin = PitchShift(semitones=0.0)
+        self.pitch_active = False
+        self.robot_phase = 0.0
+        self.radio_low = 0.0
+        self.radio_high = 0.0
         self.running = False
         self.last_error = None
         self.lp130 = 0.0
@@ -87,7 +95,7 @@ class AudioEngine:
 
     def set(self, key, value):
         with self.lock:
-            self.params[key] = float(value)
+            self.params[key] = value if key == "voice_preset" else float(value)
 
     def _mic_callback(self, indata, frames, time_info, status):
         if status:
@@ -144,6 +152,51 @@ class AudioEngine:
                                      max(gate_threshold * 0.55, 1e-5)))
             y = y * gate_gain
 
+        # Voice changer: pitch shifting and lightweight character effects.
+        preset = p.get("voice_preset", "OFF")
+        intensity = max(0.0, min(100.0, p.get("voice_intensity", 75.0))) / 100.0
+        preset_pitch = {"DEEP": -5.0, "HIGH": 5.0, "MONSTER": -8.0}.get(preset, 0.0)
+        if preset == "CUSTOM":
+            preset_pitch = p.get("pitch", 0.0)
+        shift = preset_pitch * intensity
+        if abs(shift) >= 0.05:
+            try:
+                self.pitch_plugin.semitones = float(shift)
+                first = not self.pitch_active
+                if first:
+                    self.pitch_plugin.reset()
+                self.pitch_active = True
+                shifted = self.pitch_plugin.process(
+                    np.asarray(y, dtype=np.float32), RATE,
+                    buffer_size=BLOCK, reset=first
+                )
+                if shifted.size:
+                    y = shifted.reshape(-1)
+                else:
+                    return
+            except Exception as exc:
+                self.last_error = f"Voice changer: {exc}"
+                self.pitch_active = False
+        elif self.pitch_active:
+            self.pitch_plugin.reset()
+            self.pitch_active = False
+
+        if preset == "ROBOT":
+            n = len(y)
+            phase = self.robot_phase + (2.0 * np.pi * 42.0 / RATE) * np.arange(n)
+            carrier = np.sin(phase).astype(np.float32)
+            mix = 0.25 + 0.65 * intensity
+            y = y * ((1.0 - mix) + mix * carrier)
+            self.robot_phase = float((phase[-1] + 2.0 * np.pi * 42.0 / RATE) % (2.0 * np.pi))
+        elif preset == "RADIO":
+            low, self.radio_low = self._one_pole(y, 320.0, self.radio_low)
+            high, self.radio_high = self._one_pole(y, 3200.0, self.radio_high)
+            band = high - low
+            y = y * (1.0 - intensity) + band * intensity
+        elif preset == "MONSTER":
+            drive = 1.0 + 8.0 * intensity
+            y = np.tanh(y * drive) / max(np.tanh(drive), 1e-6)
+
         # Soft-knee style compressor and peak limiter.
         amount = p["compress"] / 100.0
         if amount > 0:
@@ -176,6 +229,10 @@ class AudioEngine:
         self.frame_queue = queue.Queue(maxsize=40)
         self.worker_stop.clear()
         self.lp130 = self.lp300 = self.lp3k = 0.0
+        self.radio_low = self.radio_high = 0.0
+        self.robot_phase = 0.0
+        self.pitch_plugin.reset()
+        self.pitch_active = False
         self.dropped_frames = 0
         self.worker = threading.Thread(target=self._worker_loop,
                                        name="MicDSP", daemon=True)
@@ -270,6 +327,10 @@ class MainWindow(QMainWindow):
         self.output_devices = [(i, d["name"]) for i, d in enumerate(devices)
                                if d["max_output_channels"] >= 2]
 
+        tabs = QTabWidget()
+        processor_page = QWidget()
+        processor_layout = QVBoxLayout(processor_page)
+
         route = QGroupBox("MICROPHONE ROUTING")
         rl = QVBoxLayout(route)
         rl.addWidget(QLabel("PHYSICAL MICROPHONE"))
@@ -289,7 +350,7 @@ class MainWindow(QMainWindow):
         rl.addWidget(QLabel(
             "In Steam and each game, select the matching virtual recording device "
             "(usually CABLE Output). Your normal headphone output stays unchanged."))
-        layout.addWidget(route)
+        processor_layout.addWidget(route)
 
         eq = QGroupBox("VOICE EQ")
         el = QVBoxLayout(eq)
@@ -305,7 +366,7 @@ class MainWindow(QMainWindow):
                           lambda v, k=key: self.engine.set(k, v))
             self.sliders[key] = w
             el.addWidget(w)
-        layout.addWidget(eq)
+        processor_layout.addWidget(eq)
 
         fx = QGroupBox("VOICE PROCESSING")
         fl = QVBoxLayout(fx)
@@ -319,7 +380,42 @@ class MainWindow(QMainWindow):
                               k, v / 100 if k == "output" else v))
             self.sliders[key] = w
             fl.addWidget(w)
-        layout.addWidget(fx)
+        processor_layout.addWidget(fx)
+        processor_layout.addStretch(1)
+
+        voice_page = QWidget()
+        voice_layout = QVBoxLayout(voice_page)
+        voice_group = QGroupBox("VOICE CHANGER")
+        voice_group_layout = QVBoxLayout(voice_group)
+        voice_group_layout.addWidget(QLabel("VOICE PRESET"))
+        self.voice_preset = QComboBox()
+        for label, key in [
+            ("Original", "OFF"), ("Deep", "DEEP"), ("High", "HIGH"),
+            ("Robot", "ROBOT"), ("Radio", "RADIO"), ("Monster", "MONSTER"),
+            ("Custom", "CUSTOM")
+        ]:
+            self.voice_preset.addItem(label, key)
+        self.voice_preset.currentIndexChanged.connect(
+            lambda _i: self.engine.set("voice_preset", self.voice_preset.currentData()))
+        voice_group_layout.addWidget(self.voice_preset)
+
+        self.voice_pitch = SliderRow(
+            "CUSTOM PITCH", -12, 12, 0, " semitones",
+            lambda v: self._set_custom_pitch(v))
+        voice_group_layout.addWidget(self.voice_pitch)
+        self.voice_intensity = SliderRow(
+            "EFFECT INTENSITY", 0, 100, 75, "%",
+            lambda v: self.engine.set("voice_intensity", v))
+        voice_group_layout.addWidget(self.voice_intensity)
+        voice_group_layout.addWidget(QLabel(
+            "Deep / High / Monster shift pitch. Robot adds synthetic modulation. "
+            "Radio narrows the voice band. Custom lets you set pitch manually."))
+        voice_layout.addWidget(voice_group)
+        voice_layout.addStretch(1)
+
+        tabs.addTab(processor_page, "MIC PROCESSOR")
+        tabs.addTab(voice_page, "VOICE CHANGER")
+        layout.addWidget(tabs)
 
         row = QHBoxLayout()
         self.start_button = QPushButton("START PROCESSING")
@@ -357,6 +453,13 @@ class MainWindow(QMainWindow):
             QLabel#status { color:#e3a34b; font-weight:700; padding:5px 0; }
             QLabel#note { color:#aeb6c3; font-size:9pt; }
         """)
+
+    def _set_custom_pitch(self, value):
+        self.engine.set("pitch", value)
+        self.voice_preset.blockSignals(True)
+        self.voice_preset.setCurrentIndex(self.voice_preset.findData("CUSTOM"))
+        self.voice_preset.blockSignals(False)
+        self.engine.set("voice_preset", "CUSTOM")
 
     def start_audio(self):
         if not self.input_box.count():
