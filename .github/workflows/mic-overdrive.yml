@@ -22,8 +22,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r MIC-OVERDRIVE/requirements.txt pyinstaller
+      - name: Verify LiveKit runtime package
+        run: python -c "from livekit import rtc; import livekit.rtc.resources; print('LiveKit RTC runtime OK')"
       - name: Build executable
-        run: pyinstaller --noconfirm --clean --windowed --name MIC-OVERDRIVE --collect-all sounddevice --collect-all echoff --collect-all pywebrtc_audio MIC-OVERDRIVE/main.py
+        run: pyinstaller --noconfirm --clean --windowed --name MIC-OVERDRIVE --hidden-import livekit.rtc.resources --collect-all livekit --collect-all sounddevice --collect-all echoff MIC-OVERDRIVE/main.py
       - name: Upload executable
         uses: actions/upload-artifact@v4
         with:
