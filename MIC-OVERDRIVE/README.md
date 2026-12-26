@@ -1,26 +1,27 @@
 # MIC OVERDRIVE
 
-Windows desktop app for real-time microphone bass enhancement, saturation, loopback-referenced echo cancellation, and delayed self-monitoring.
+Windows desktop microphone processor with bass enhancement, saturation, delayed self-monitoring, and WebRTC AEC3 echo cancellation.
+
+## Audio setup
+
+1. Set the physical microphone as the Windows default input device.
+2. Keep the Windows default playback device set to the endpoint where game/system sound is actually heard (normally headphones).
+3. Select `CABLE Input` as the processing output in this app.
+4. Select `CABLE Output` as the microphone in the game or voice application.
+5. Select headphones as the BASS TEST output. Do not use speakers for self-monitoring.
+
+The app uses Echoff to capture the Windows default microphone and WASAPI loopback reference, timestamp-align the two streams, and process them with WebRTC AEC3. The app displays AEC readiness and measured suppression when the capture backend reports it.
+
+## Important limits
+
+AEC is only able to cancel acoustic echo represented in the captured Windows playback reference. It cannot remove a duplicated microphone route inside another application, echo generated on the remote participant's device, or audio played through an unrelated output endpoint. AEC quality depends on device drivers, endpoint routing, microphone/speaker geometry, and actual hardware testing. This is not a guaranteed 99% removal claim.
+
+The echo capture layer is an alpha-stage open-source project. The Windows build and basic startup are checked by CI, but the final echo performance must be validated on the target PC using a repeatable playback-and-microphone test.
+
+## BASS TEST
+
+BASS TEST plays the processed microphone through the selected headphones with an adjustable delay. It is off by default and stops when processing stops.
 
 ## Build
 
-GitHub Actions builds a Windows executable. Download the `MIC-OVERDRIVE-Windows` artifact from the successful Actions run.
-
-## Audio routing
-
-1. Install VB-CABLE separately.
-2. Select your physical microphone as input.
-3. Select `CABLE Input` as the processing output.
-4. Select `CABLE Output` as the microphone in your game or voice app.
-5. Select your normal headphones as the BASS TEST monitor output.
-6. Start processing. Use BASS TEST only when you want to hear the processed microphone; stop it when finished.
-
-## Echo control
-
-The app captures the selected/default Windows playback device through WASAPI loopback and uses it as the reference for an adaptive NLMS echo canceller. This is a lightweight experimental AEC, not the full WebRTC AEC3 implementation. It can reduce acoustic echo when the reference playback device is correct and the timing is aligned. It cannot remove a duplicate microphone route created inside another application, nor echo generated on another person's device.
-
-The reference alignment slider adjusts the playback reference offset. If AEC makes the voice sound worse, turn AEC off or adjust the alignment.
-
-## Safety and limitations
-
-Use headphones for BASS TEST; speakers can feed the processed voice back into the microphone and create acoustic feedback. The app includes a peak limiter and conservative output ceiling. It does not silently change other applications' microphone settings.
+GitHub Actions creates the Windows executable. Download the `MIC-OVERDRIVE-Windows` artifact from a successful Actions run.
