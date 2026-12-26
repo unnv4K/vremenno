@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QLabel, QPushButton, QComboBox, QSlider, QGroupBox, QMessageBox
 )
 
+APP_VERSION = "0.2.0"
 RATE = 48000
 BLOCK = 480
 VIRTUAL_HINTS = ("cable input", "vb-audio", "voicemeeter", "virtual")
