@@ -1,6 +1,6 @@
 import sys
 import threading
-from collections import deque
+import queue
 
 import numpy as np
 import sounddevice as sd
@@ -121,6 +121,10 @@ class AudioEngine:
         self.running = False
         self.last_state = {}
         self.last_error = None
+        self.frame_queue = queue.Queue(maxsize=100)
+        self.worker_stop = threading.Event()
+        self.worker = None
+        self.dropped_frames = 0
 
     def set(self, key, value):
         with self.lock:
@@ -156,8 +160,30 @@ class AudioEngine:
         self.monitor.push(y)
 
     def _capture_event(self, event):
-        # Keep callbacks short; the detailed state is polled on the UI thread.
-        pass
+        # Echoff invokes this synchronously; do not block its pairing thread.
+        return
+
+    def _on_frame(self, frame):
+        # Echoff's pairing thread must return quickly. Heavy DSP runs elsewhere.
+        try:
+            self.frame_queue.put_nowait(frame)
+        except queue.Full:
+            self.dropped_frames += 1
+
+    def _worker_loop(self):
+        while not self.worker_stop.is_set() or not self.frame_queue.empty():
+            try:
+                frame = self.frame_queue.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            try:
+                self._process_frame(frame)
+            except Exception as exc:
+                self.last_error = f"Audio DSP failed: {exc}"
+                self.worker_stop.set()
+                break
+            finally:
+                self.frame_queue.task_done()
 
     def _output_callback(self, outdata, frames, time_info, status):
         mono = self.output_fifo.pop(frames)
@@ -172,6 +198,11 @@ class AudioEngine:
         self.monitor = DelayedMonitor()
         self.lp = 0.0
         self.last_error = None
+        self.frame_queue = queue.Queue(maxsize=100)
+        self.worker_stop.clear()
+        self.dropped_frames = 0
+        self.worker = threading.Thread(target=self._worker_loop, name="MicDSP", daemon=True)
+        self.worker.start()
 
         # Echoff owns BOTH capture endpoints and aligns them by monotonic timestamps.
         # This replaces the previous hand-rolled NLMS + unsynchronized loopback.
@@ -187,14 +218,14 @@ class AudioEngine:
         )
         self.capture = AecCapture(
             config,
-            on_frame=self._process_frame,
+            on_frame=self._on_frame,
             on_event=self._capture_event,
             reference_device=None,
             microphone_device=None,
             console_diagnostics=True,
         )
-        self.capture.start()
         try:
+            self.capture.start()
             self.output_stream = sd.OutputStream(
                 device=output_id,
                 samplerate=RATE,
@@ -206,8 +237,15 @@ class AudioEngine:
             )
             self.output_stream.start()
         except Exception:
-            self.capture.stop()
-            self.capture = None
+            if self.capture:
+                try:
+                    self.capture.stop()
+                finally:
+                    self.capture = None
+            self.worker_stop.set()
+            if self.worker and self.worker.is_alive():
+                self.worker.join(timeout=2.0)
+            self.worker = None
             raise
         self.running = True
 
@@ -234,6 +272,8 @@ class AudioEngine:
                 self.monitor_stream = None
 
     def status(self):
+        if self.last_error:
+            raise RuntimeError(self.last_error)
         if not self.capture:
             return {}
         try:
@@ -247,17 +287,22 @@ class AudioEngine:
 
     def stop(self):
         self.stop_monitor()
+        # Stop capture first, then drain the DSP queue before closing playback.
+        if self.capture:
+            try:
+                self.capture.stop()
+            finally:
+                self.capture = None
+        self.worker_stop.set()
+        if self.worker and self.worker.is_alive():
+            self.worker.join(timeout=3.0)
+        self.worker = None
         if self.output_stream:
             try:
                 self.output_stream.stop()
                 self.output_stream.close()
             finally:
                 self.output_stream = None
-        if self.capture:
-            try:
-                self.capture.stop()
-            finally:
-                self.capture = None
         self.running = False
 
 
@@ -298,7 +343,12 @@ class MainWindow(QMainWindow):
         subtitle.setObjectName("subtitle")
         layout.addWidget(subtitle)
 
-        devices = sd.query_devices()
+        try:
+            devices = sd.query_devices()
+        except Exception as exc:
+            devices = []
+            QMessageBox.warning(self, "Audio devices unavailable",
+                                f"Не удалось получить список аудиоустройств: {exc}")
         self.outputs = [(i, d["name"]) for i, d in enumerate(devices)
                         if d["max_output_channels"] >= 2]
         self.virtual_box = QComboBox()
@@ -354,6 +404,8 @@ class MainWindow(QMainWindow):
         test = QGroupBox("BASS TEST — DELAYED MONITOR")
         tl = QVBoxLayout(test)
         self.test_delay = SliderRow("MONITOR DELAY", 100, 1000, 250, " ms")
+        self.test_delay.slider.valueChanged.connect(
+            lambda value: self.engine.monitor.configure(value))
         tl.addWidget(self.test_delay)
         row = QHBoxLayout()
         self.test_start = QPushButton("START BASS TEST")
@@ -424,10 +476,6 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Virtual cable missing",
                                 "Не найден виртуальный выход CABLE Input.")
             return
-        if not self.monitor_box.count():
-            QMessageBox.warning(self, "Headphones missing",
-                                "Не найден отдельный выход для BASS TEST.")
-            return
         try:
             self.engine.start(self.virtual_box.currentData())
             self.start_button.setEnabled(False)
@@ -441,18 +489,37 @@ class MainWindow(QMainWindow):
     def refresh_health(self):
         try:
             data = self.engine.status()
-            state = data.get("aec", data.get("echo", {}))
-            if not isinstance(state, dict):
-                state = {}
+            def find_aec_state(node):
+                if isinstance(node, dict):
+                    if "echo_path_ready" in node or "echo_path_quality_ready" in node:
+                        return node
+                    for value in node.values():
+                        found = find_aec_state(value)
+                        if found is not None:
+                            return found
+                elif isinstance(node, list):
+                    for value in node:
+                        found = find_aec_state(value)
+                        if found is not None:
+                            return found
+                return None
+            state = find_aec_state(data) or {}
             ready = state.get("echo_path_ready", False)
             quality = state.get("echo_path_quality_ready", False)
-            suppression = state.get("echo_suppression_db")
+            suppression = state.get("echo_suppression_db", state.get("latest_echo_suppression_db"))
             if quality and suppression is not None:
                 self.aec_status.setText(f"AEC3: READY · measured suppression {suppression:.1f} dB")
             elif ready:
                 self.aec_status.setText("AEC3: ADAPTING · reference path active")
             else:
-                self.aec_status.setText("AEC3: WAITING FOR PLAYBACK REFERENCE")
+                alignment = data.get("alignment", {}) if isinstance(data, dict) else {}
+                running = data.get("lifecycle", {}).get("running", True) if isinstance(data, dict) else True
+                if not running:
+                    self.aec_status.setText("AEC3: CAPTURE NOT RUNNING")
+                elif isinstance(alignment, dict) and alignment.get("degraded"):
+                    self.aec_status.setText("AEC3: ALIGNMENT DEGRADED — CHECK AUDIO DEVICES")
+                else:
+                    self.aec_status.setText("AEC3: WAITING FOR ACTIVE PLAYBACK REFERENCE")
         except Exception as exc:
             self.aec_status.setText("AEC3 ERROR — processing stopped")
             self.status.setText("● ERROR")
@@ -466,6 +533,8 @@ class MainWindow(QMainWindow):
                                     "Сначала нажми START PROCESSING.")
             return
         try:
+            if not self.monitor_box.count():
+                raise RuntimeError("Не найден отдельный выход для BASS TEST.")
             self.engine.start_monitor(
                 self.monitor_box.currentData(), self.test_delay.slider.value())
             self.test_start.setEnabled(False)
@@ -490,8 +559,10 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.timer.stop()
-        self.engine.stop()
-        event.accept()
+        try:
+            self.engine.stop()
+        finally:
+            event.accept()
 
 
 if __name__ == "__main__":
