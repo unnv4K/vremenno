@@ -286,24 +286,41 @@ class AudioEngine:
             raise
 
     def stop(self):
-        self.stop_monitor()
-        # Stop capture first, then drain the DSP queue before closing playback.
+        errors = []
+        try:
+            self.stop_monitor()
+        except Exception as exc:
+            errors.append(f"monitor: {exc}")
+
+        # Stop capture first, then drain queued DSP frames before closing playback.
         if self.capture:
+            capture, self.capture = self.capture, None
             try:
-                self.capture.stop()
-            finally:
-                self.capture = None
+                capture.stop()
+            except Exception as exc:
+                errors.append(f"capture: {exc}")
+
         self.worker_stop.set()
         if self.worker and self.worker.is_alive():
             self.worker.join(timeout=3.0)
+            if self.worker.is_alive():
+                errors.append("DSP worker did not stop within 3 seconds")
         self.worker = None
+
         if self.output_stream:
+            stream, self.output_stream = self.output_stream, None
             try:
-                self.output_stream.stop()
-                self.output_stream.close()
-            finally:
-                self.output_stream = None
+                stream.stop()
+            except Exception as exc:
+                errors.append(f"output stop: {exc}")
+            try:
+                stream.close()
+            except Exception as exc:
+                errors.append(f"output close: {exc}")
+
         self.running = False
+        if errors:
+            raise RuntimeError("; ".join(errors))
 
 
 class SliderRow(QWidget):
@@ -549,13 +566,17 @@ class MainWindow(QMainWindow):
 
     def stop_audio(self):
         self.timer.stop()
-        self.engine.stop()
-        self.start_button.setEnabled(True)
-        self.stop_button.setEnabled(False)
-        self.test_start.setEnabled(True)
-        self.test_stop.setEnabled(False)
-        self.aec_status.setText("AEC3: NOT STARTED")
-        self.status.setText("● STOPPED")
+        try:
+            self.engine.stop()
+        except Exception as exc:
+            QMessageBox.warning(self, "Audio shutdown", str(exc))
+        finally:
+            self.start_button.setEnabled(True)
+            self.stop_button.setEnabled(False)
+            self.test_start.setEnabled(True)
+            self.test_stop.setEnabled(False)
+            self.aec_status.setText("AEC3: NOT STARTED")
+            self.status.setText("● STOPPED")
 
     def closeEvent(self, event):
         self.timer.stop()
