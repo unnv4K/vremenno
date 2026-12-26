@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QComboBox, QSlider, QGroupBox, QMessageBox,
-    QTabWidget
+    QTabWidget, QScrollArea, QSizePolicy
 )
 
 APP_VERSION = "0.3.0"
@@ -343,10 +343,23 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.engine = AudioEngine()
         self.setWindowTitle("MIC OVERDRIVE — GAMING MIC")
-        self.setMinimumWidth(620)
+        self.setMinimumSize(720, 600)
+        self.resize(1040, 820)
+
+        # The whole interface lives in a resizable scroll area. On short
+        # screens/DPI scaling, content scrolls instead of being clipped.
+        page_scroll = QScrollArea()
+        page_scroll.setWidgetResizable(True)
+        page_scroll.setFrameShape(QScrollArea.NoFrame)
+        page_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         root = QWidget()
-        self.setCentralWidget(root)
+        root.setMinimumWidth(0)
+        page_scroll.setWidget(root)
+        self.setCentralWidget(page_scroll)
+
         layout = QVBoxLayout(root)
+        layout.setContentsMargins(22, 18, 22, 18)
+        layout.setSpacing(12)
 
         title = QLabel("MIC OVERDRIVE")
         title.setObjectName("title")
@@ -370,8 +383,12 @@ class MainWindow(QMainWindow):
                                if d["max_output_channels"] >= 1]
 
         tabs = QTabWidget()
+        tabs.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
         processor_page = QWidget()
+        processor_page.setMinimumWidth(0)
         processor_layout = QVBoxLayout(processor_page)
+        processor_layout.setContentsMargins(8, 12, 8, 12)
+        processor_layout.setSpacing(12)
 
         route = QGroupBox("MICROPHONE ROUTING")
         rl = QVBoxLayout(route)
@@ -379,6 +396,9 @@ class MainWindow(QMainWindow):
         self.input_box = QComboBox()
         for i, name in self.input_devices:
             self.input_box.addItem(name, i)
+        self.input_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.input_box.setMinimumContentsLength(24)
+        self.input_box.setToolTip("Полное имя выбранного физического микрофона")
         rl.addWidget(self.input_box)
         rl.addWidget(QLabel("VIRTUAL MICROPHONE OUTPUT"))
         self.output_box = QComboBox()
@@ -388,10 +408,15 @@ class MainWindow(QMainWindow):
             if "cable input" in name.lower():
                 self.output_box.setCurrentIndex(self.output_box.findData(i))
                 break
+        self.output_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.output_box.setMinimumContentsLength(24)
+        self.output_box.setToolTip("Полное имя выбранного виртуального выхода")
         rl.addWidget(self.output_box)
-        rl.addWidget(QLabel(
+        route_hint = QLabel(
             "In Steam and each game, select the matching virtual recording device "
-            "(usually CABLE Output). Your normal headphone output stays unchanged."))
+            "(usually CABLE Output). Your normal headphone output stays unchanged.")
+        route_hint.setWordWrap(True)
+        rl.addWidget(route_hint)
         processor_layout.addWidget(route)
 
         eq = QGroupBox("VOICE EQ")
@@ -426,7 +451,10 @@ class MainWindow(QMainWindow):
         processor_layout.addStretch(1)
 
         voice_page = QWidget()
+        voice_page.setMinimumWidth(0)
         voice_layout = QVBoxLayout(voice_page)
+        voice_layout.setContentsMargins(8, 12, 8, 12)
+        voice_layout.setSpacing(12)
         voice_group = QGroupBox("VOICE CHANGER")
         voice_group_layout = QVBoxLayout(voice_group)
         voice_group_layout.addWidget(QLabel("VOICE PRESET"))
@@ -449,9 +477,11 @@ class MainWindow(QMainWindow):
             "EFFECT INTENSITY", 0, 100, 75, "%",
             lambda v: self.engine.set("voice_intensity", v))
         voice_group_layout.addWidget(self.voice_intensity)
-        voice_group_layout.addWidget(QLabel(
+        voice_hint = QLabel(
             "Deep / High / Monster shift pitch. Robot adds synthetic modulation. "
-            "Radio narrows the voice band. Custom lets you set pitch manually."))
+            "Radio narrows the voice band. Custom lets you set pitch manually.")
+        voice_hint.setWordWrap(True)
+        voice_group_layout.addWidget(voice_hint)
         voice_layout.addWidget(voice_group)
         voice_layout.addStretch(1)
 
@@ -460,6 +490,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(tabs)
 
         row = QHBoxLayout()
+        row.setSpacing(10)
         self.start_button = QPushButton("START PROCESSING")
         self.stop_button = QPushButton("STOP")
         self.stop_button.setEnabled(False)
@@ -467,6 +498,8 @@ class MainWindow(QMainWindow):
         self.stop_button.clicked.connect(self.stop_audio)
         row.addWidget(self.start_button)
         row.addWidget(self.stop_button)
+        self.start_button.setMinimumHeight(42)
+        self.stop_button.setMinimumHeight(42)
         layout.addLayout(row)
 
         self.status = QLabel("● STOPPED")
@@ -481,6 +514,7 @@ class MainWindow(QMainWindow):
             "In Windows Sound > Recording > Microphone Properties > Listen, keep "
             "'Listen to this device' OFF. Never select Stereo Mix / loopback as input.")
         note.setWordWrap(True)
+        note.setMinimumWidth(0)
         note.setObjectName("note")
         layout.addWidget(note)
 
@@ -489,7 +523,11 @@ class MainWindow(QMainWindow):
             QLabel#title { font-size:25pt; font-weight:800; letter-spacing:2px; color:#f3f4f6; }
             QLabel#subtitle { color:#9299a5; margin-bottom:10px; }
             QGroupBox { border:1px solid #343943; border-radius:8px; margin-top:10px; padding:10px; font-weight:700; color:#aeb6c3; }
-            QComboBox { background:#1b2028; border:1px solid #3a414d; border-radius:5px; padding:8px; }
+            QComboBox { background:#1b2028; border:1px solid #3a414d; border-radius:5px; padding:8px; min-height:20px; }
+            QComboBox QAbstractItemView { background:#1b2028; selection-background-color:#394454; }
+            QGroupBox { min-width:0; }
+            QTabWidget::pane { border:1px solid #343943; border-radius:7px; top:-1px; }
+            QTabBar::tab { padding:9px 14px; }
             QSlider::groove:horizontal { height:5px; background:#303641; border-radius:2px; }
             QSlider::handle:horizontal { background:#d5d9df; width:15px; margin:-5px 0; border-radius:7px; }
             QPushButton { background:#d9dde3; color:#111318; border:0; border-radius:6px; padding:10px; font-weight:800; }
