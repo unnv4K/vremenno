@@ -22,13 +22,13 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r MIC-OVERDRIVE/requirements.txt pyinstaller
-      - name: Verify LiveKit runtime package
-        run: python -c "from livekit import rtc; import livekit.rtc.resources; print('LiveKit RTC runtime OK')"
+      - name: Syntax check
+        run: python -m py_compile MIC-OVERDRIVE/main.py
       - name: Build executable
-        run: pyinstaller --noconfirm --clean --onedir --windowed --name MIC-OVERDRIVE --hidden-import livekit.rtc.resources --collect-all livekit --collect-all echoff --collect-all sounddevice MIC-OVERDRIVE/main.py
+        run: pyinstaller --noconfirm --clean --onedir --windowed --name MIC-OVERDRIVE --collect-all sounddevice MIC-OVERDRIVE/main.py
       - name: Upload executable
         uses: actions/upload-artifact@v4
         with:
-          name: MIC-OVERDRIVE-Windows
+          name: MIC-OVERDRIDE-Windows
           path: dist/MIC-OVERDRIVE/
           if-no-files-found: error
