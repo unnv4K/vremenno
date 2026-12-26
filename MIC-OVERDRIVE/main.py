@@ -4,27 +4,25 @@ import queue
 
 import numpy as np
 import sounddevice as sd
-from echoff import AecCapture, AecConfig
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QComboBox, QSlider, QGroupBox, QMessageBox
 )
 
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.3.0"
 RATE = 48000
 BLOCK = 480
 VIRTUAL_HINTS = ("cable input", "vb-audio", "voicemeeter", "virtual")
 
 
 class AudioRing:
-    """Bounded mono float ring. Producer never waits for an audio callback."""
-    def __init__(self, seconds=3):
+    """Bounded mono float ring buffer."""
+    def __init__(self, seconds=2):
         self.data = np.zeros(int(RATE * seconds), dtype=np.float32)
         self.write_pos = 0
         self.read_pos = 0
         self.lock = threading.Lock()
-        self.overruns = 0
         self.underruns = 0
 
     def push(self, samples):
@@ -37,15 +35,13 @@ class AudioRing:
                 self.data[:] = samples[-cap:]
                 self.write_pos += len(samples)
                 self.read_pos = self.write_pos - cap
-                self.overruns += 1
                 return
             overflow = self.write_pos + len(samples) - self.read_pos - cap
             if overflow > 0:
                 self.read_pos += overflow
-                self.overruns += 1
-            p = self.write_pos % cap
-            first = min(len(samples), cap - p)
-            self.data[p:p + first] = samples[:first]
+            pos = self.write_pos % cap
+            first = min(len(samples), cap - pos)
+            self.data[pos:pos + first] = samples[:first]
             if first < len(samples):
                 self.data[:len(samples) - first] = samples[first:]
             self.write_pos += len(samples)
@@ -55,9 +51,9 @@ class AudioRing:
         with self.lock:
             available = min(count, max(0, self.write_pos - self.read_pos))
             if available:
-                p = self.read_pos % len(self.data)
-                first = min(available, len(self.data) - p)
-                out[:first] = self.data[p:p + first]
+                pos = self.read_pos % len(self.data)
+                first = min(available, len(self.data) - pos)
+                out[:first] = self.data[pos:pos + first]
                 if first < available:
                     out[first:available] = self.data[:available - first]
                 self.read_pos += available
@@ -66,109 +62,100 @@ class AudioRing:
         return out
 
 
-class DelayedMonitor:
-    def __init__(self, seconds=5):
-        self.data = np.zeros(int(RATE * seconds), dtype=np.float32)
-        self.write_pos = 0
-        self.read_pos = 0
-        self.delay_samples = int(RATE * 0.25)
-        self.lock = threading.Lock()
-
-    def push(self, samples):
-        samples = np.asarray(samples, dtype=np.float32).reshape(-1)
-        with self.lock:
-            cap = len(self.data)
-            p = self.write_pos % cap
-            first = min(len(samples), cap - p)
-            self.data[p:p + first] = samples[:first]
-            if first < len(samples):
-                self.data[:len(samples) - first] = samples[first:]
-            self.write_pos += len(samples)
-
-    def configure(self, delay_ms):
-        with self.lock:
-            self.delay_samples = int(RATE * delay_ms / 1000)
-            self.read_pos = max(0, self.write_pos - self.delay_samples)
-
-    def callback(self, outdata, frames):
-        outdata.fill(0)
-        with self.lock:
-            safe_end = self.write_pos - self.delay_samples
-            available = min(frames, max(0, safe_end - self.read_pos))
-            if available:
-                p = self.read_pos % len(self.data)
-                first = min(available, len(self.data) - p)
-                mono = np.empty(available, dtype=np.float32)
-                mono[:first] = self.data[p:p + first]
-                if first < available:
-                    mono[first:] = self.data[:available - first]
-                outdata[:available, 0] = mono
-                if outdata.shape[1] > 1:
-                    outdata[:available, 1] = mono
-                self.read_pos += available
-
-
 class AudioEngine:
+    """Physical mic -> DSP -> one virtual-mic output. No loopback or mic monitor."""
     def __init__(self):
-        self.capture = None
+        self.input_stream = None
         self.output_stream = None
-        self.monitor_stream = None
-        self.output_fifo = AudioRing(seconds=2)
-        self.monitor = DelayedMonitor()
-        self.lock = threading.Lock()
-        self.params = {"bass_db": 12.0, "drive": 0.18, "mix": 0.8, "output": 0.60}
-        self.lp = 0.0
-        self.running = False
-        self.last_state = {}
-        self.last_error = None
-        self.frame_queue = queue.Queue(maxsize=100)
+        self.output_fifo = AudioRing()
+        self.frame_queue = queue.Queue(maxsize=40)
         self.worker_stop = threading.Event()
         self.worker = None
+        self.lock = threading.Lock()
+        self.params = {
+            "bass_db": 0.0, "low_mid_db": 0.0, "presence_db": 0.0,
+            "treble_db": 0.0, "gate": 0.0, "compress": 0.0,
+            "drive": 0.0, "output": 0.75
+        }
+        self.running = False
+        self.last_error = None
+        self.lp130 = 0.0
+        self.lp300 = 0.0
+        self.noise_floor = 0.002
         self.dropped_frames = 0
 
     def set(self, key, value):
         with self.lock:
-            self.params[key] = value
+            self.params[key] = float(value)
 
-    def _process_frame(self, frame):
-        # Echoff supplies timestamp-aligned 48 kHz mono frames processed by WebRTC AEC3.
-        x = np.asarray(frame.microphone_clean, dtype=np.float32)
-        if x.ndim != 1 or len(x) == 0:
+    def _mic_callback(self, indata, frames, time_info, status):
+        if status:
+            # PortAudio status is non-fatal unless stream itself fails.
+            pass
+        try:
+            mono = np.asarray(indata[:, 0], dtype=np.float32).copy()
+            self.frame_queue.put_nowait(mono)
+        except queue.Full:
+            self.dropped_frames += 1
+
+    def _output_callback(self, outdata, frames, time_info, status):
+        mono = self.output_fifo.pop(frames)
+        outdata.fill(0)
+        outdata[:, 0] = mono
+        if outdata.shape[1] > 1:
+            outdata[:, 1] = mono
+
+    @staticmethod
+    def _one_pole(x, cutoff, previous):
+        alpha = 1.0 - np.exp(-2.0 * np.pi * cutoff / RATE)
+        y = np.empty_like(x)
+        state = previous
+        for i, sample in enumerate(x):
+            state += alpha * (float(sample) - state)
+            y[i] = state
+        return y, state
+
+    def _process_frame(self, x):
+        if not x.size:
             return
         with self.lock:
             p = dict(self.params)
 
-        alpha = 1.0 - np.exp(-2.0 * np.pi * 130.0 / RATE)
-        low = np.empty_like(x)
-        state = self.lp
-        for i in range(len(x)):
-            state += alpha * (float(x[i]) - state)
-            low[i] = state
-        self.lp = state
+        low130, self.lp130 = self._one_pole(x, 130.0, self.lp130)
+        low300, self.lp300 = self._one_pole(x, 300.0, self.lp300)
+        low_mid = low300 - low130
+        mid = x - low300
 
-        bass_gain = 10.0 ** (p["bass_db"] / 20.0) - 1.0
-        eq = x + low * bass_gain
-        drive = 1.0 + p["drive"] * 10.0
-        saturated = np.tanh(eq * drive) / max(np.tanh(drive), 1e-6)
-        y = eq * (1.0 - p["mix"]) + saturated * p["mix"]
+        # Gentle presence/treble tilt via high-pass bands.
+        low3k, _ = self._one_pole(x, 3000.0, 0.0)
+        high = x - low3k
+        y = x
+        y += low130 * (10.0 ** (p["bass_db"] / 20.0) - 1.0)
+        y += low_mid * (10.0 ** (p["low_mid_db"] / 20.0) - 1.0)
+        y += mid * (10.0 ** (p["presence_db"] / 20.0) - 1.0)
+        y += high * (10.0 ** (p["treble_db"] / 20.0) - 1.0)
 
-        peak = float(np.max(np.abs(y))) if y.size else 0.0
-        if peak > 0.90:
-            y = y * (0.90 / peak)
-        y = np.clip(y * p["output"] * 0.90, -0.90, 0.90).astype(np.float32)
-        self.output_fifo.push(y)
-        self.monitor.push(y)
+        # Adaptive gate with a slow noise-floor estimate.
+        rms = float(np.sqrt(np.mean(x * x) + 1e-12))
+        if rms < max(0.0005, self.noise_floor * 2.5):
+            self.noise_floor = 0.995 * self.noise_floor + 0.005 * rms
+        gate_threshold = p["gate"] / 100.0 * 0.04
+        if gate_threshold > 0:
+            level = float(np.sqrt(np.mean(y * y) + 1e-12))
+            gate_gain = min(1.0, max(0.0, (level - gate_threshold * 0.45) /
+                                     max(gate_threshold * 0.55, 1e-5)))
+            y = y * gate_gain
 
-    def _capture_event(self, event):
-        # Echoff invokes this synchronously; do not block its pairing thread.
-        return
-
-    def _on_frame(self, frame):
-        # Echoff's pairing thread must return quickly. Heavy DSP runs elsewhere.
-        try:
-            self.frame_queue.put_nowait(frame)
-        except queue.Full:
-            self.dropped_frames += 1
+        # Soft-knee style compressor and peak limiter.
+        amount = p["compress"] / 100.0
+        if amount > 0:
+            threshold = 0.35 - 0.22 * amount
+            peak = float(np.max(np.abs(y)))
+            if peak > threshold:
+                target = threshold + (peak - threshold) * (1.0 - 0.75 * amount)
+                y = y * (target / max(peak, 1e-8))
+        y = np.clip(y * p["output"], -0.95, 0.95)
+        self.output_fifo.push(y.astype(np.float32))
 
     def _worker_loop(self):
         while not self.worker_stop.is_set() or not self.frame_queue.empty():
@@ -179,145 +166,59 @@ class AudioEngine:
             try:
                 self._process_frame(frame)
             except Exception as exc:
-                self.last_error = f"Audio DSP failed: {exc}"
+                self.last_error = f"DSP error: {exc}"
                 self.worker_stop.set()
-                break
             finally:
                 self.frame_queue.task_done()
 
-    def _output_callback(self, outdata, frames, time_info, status):
-        mono = self.output_fifo.pop(frames)
-        outdata[:] = 0
-        outdata[:, 0] = mono
-        if outdata.shape[1] > 1:
-            outdata[:, 1] = mono
-
-    def start(self, output_id):
+    def start(self, input_id, output_id):
         self.stop()
-        self.output_fifo = AudioRing(seconds=2)
-        self.monitor = DelayedMonitor()
-        self.lp = 0.0
         self.last_error = None
-        self.frame_queue = queue.Queue(maxsize=100)
+        self.output_fifo = AudioRing()
+        self.frame_queue = queue.Queue(maxsize=40)
         self.worker_stop.clear()
+        self.lp130 = self.lp300 = 0.0
         self.dropped_frames = 0
-        self.worker = threading.Thread(target=self._worker_loop, name="MicDSP", daemon=True)
+        self.worker = threading.Thread(target=self._worker_loop,
+                                       name="MicDSP", daemon=True)
         self.worker.start()
-
-        # Echoff owns BOTH capture endpoints and aligns them by monotonic timestamps.
-        # This replaces the previous hand-rolled NLMS + unsynchronized loopback.
-        config = AecConfig(
-            backend="windows",
-            sample_rate=RATE,
-            channels=1,
-            noise_suppression=True,
-            high_pass_filter=True,
-            automatic_gain_control=False,
-            stream_delay_ms=50,
-            echo_path_warmup_s=7.5,
-        )
         try:
-            self.capture = AecCapture(
-                config,
-                on_frame=self._on_frame,
-                on_event=self._capture_event,
-                reference_device=None,
-                microphone_device=None,
-                console_diagnostics=True,
-            )
-            self.capture.start()
+            # Start output first so the game never receives the raw mic directly.
             self.output_stream = sd.OutputStream(
-                device=output_id,
-                samplerate=RATE,
-                channels=2,
-                dtype="float32",
-                blocksize=BLOCK,
-                callback=self._output_callback,
-                latency="low",
+                device=output_id, samplerate=RATE, channels=2,
+                dtype="float32", blocksize=BLOCK,
+                callback=self._output_callback, latency="low"
             )
             self.output_stream.start()
+            self.input_stream = sd.InputStream(
+                device=input_id, samplerate=RATE, channels=1,
+                dtype="float32", blocksize=BLOCK,
+                callback=self._mic_callback, latency="low"
+            )
+            self.input_stream.start()
+            self.running = True
         except Exception:
-            if self.capture:
-                try:
-                    self.capture.stop()
-                finally:
-                    self.capture = None
-            self.worker_stop.set()
-            if self.worker and self.worker.is_alive():
-                self.worker.join(timeout=2.0)
-            self.worker = None
-            raise
-        self.running = True
-
-    def start_monitor(self, output_id, delay_ms):
-        self.stop_monitor()
-        self.monitor.configure(delay_ms)
-        self.monitor_stream = sd.OutputStream(
-            device=output_id,
-            samplerate=RATE,
-            channels=2,
-            dtype="float32",
-            blocksize=BLOCK,
-            callback=lambda out, frames, ti, st: self.monitor.callback(out, frames),
-            latency="low",
-        )
-        self.monitor_stream.start()
-
-    def stop_monitor(self):
-        if self.monitor_stream:
-            try:
-                self.monitor_stream.stop()
-                self.monitor_stream.close()
-            finally:
-                self.monitor_stream = None
-
-    def status(self):
-        if self.last_error:
-            raise RuntimeError(self.last_error)
-        if not self.capture:
-            return {}
-        try:
-            self.capture.raise_if_failed()
-            data = self.capture.status().to_dict()
-            self.last_state = data
-            return data
-        except Exception as exc:
-            self.last_error = str(exc)
+            self.stop()
             raise
 
     def stop(self):
         errors = []
-        try:
-            self.stop_monitor()
-        except Exception as exc:
-            errors.append(f"monitor: {exc}")
-
-        # Stop capture first, then drain queued DSP frames before closing playback.
-        if self.capture:
-            capture, self.capture = self.capture, None
-            try:
-                capture.stop()
-            except Exception as exc:
-                errors.append(f"capture: {exc}")
-
         self.worker_stop.set()
+        for attr in ("input_stream", "output_stream"):
+            stream = getattr(self, attr)
+            if stream:
+                setattr(self, attr, None)
+                try:
+                    stream.stop()
+                except Exception as exc:
+                    errors.append(str(exc))
+                try:
+                    stream.close()
+                except Exception as exc:
+                    errors.append(str(exc))
         if self.worker and self.worker.is_alive():
             self.worker.join(timeout=3.0)
-            if self.worker.is_alive():
-                errors.append("DSP worker did not stop within 3 seconds")
         self.worker = None
-
-        if self.output_stream:
-            stream, self.output_stream = self.output_stream, None
-            try:
-                stream.stop()
-            except Exception as exc:
-                errors.append(f"output stop: {exc}")
-            try:
-                stream.close()
-            except Exception as exc:
-                errors.append(f"output close: {exc}")
-
         self.running = False
         if errors:
             raise RuntimeError("; ".join(errors))
@@ -327,7 +228,7 @@ class SliderRow(QWidget):
     def __init__(self, title, minimum, maximum, value, suffix="", changed=None):
         super().__init__()
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 4, 0, 4)
+        layout.setContentsMargins(0, 3, 0, 3)
         top = QHBoxLayout()
         top.addWidget(QLabel(title))
         self.value_label = QLabel(f"{value}{suffix}")
@@ -337,7 +238,8 @@ class SliderRow(QWidget):
         self.slider = QSlider(Qt.Horizontal)
         self.slider.setRange(minimum, maximum)
         self.slider.setValue(value)
-        self.slider.valueChanged.connect(lambda v: self.value_label.setText(f"{v}{suffix}"))
+        self.slider.valueChanged.connect(
+            lambda v: self.value_label.setText(f"{v}{suffix}"))
         if changed:
             self.slider.valueChanged.connect(changed)
         layout.addWidget(self.slider)
@@ -347,8 +249,8 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.engine = AudioEngine()
-        self.setWindowTitle("MIC OVERDRIVE")
-        self.setMinimumWidth(590)
+        self.setWindowTitle("MIC OVERDRIVE — GAMING MIC")
+        self.setMinimumWidth(620)
         root = QWidget()
         self.setCentralWidget(root)
         layout = QVBoxLayout(root)
@@ -356,7 +258,7 @@ class MainWindow(QMainWindow):
         title = QLabel("MIC OVERDRIVE")
         title.setObjectName("title")
         layout.addWidget(title)
-        subtitle = QLabel("BASS / SATURATION / WEBRTC AEC3")
+        subtitle = QLabel("GAMING MICROPHONE PROCESSOR · WINDOWS / STEAM")
         subtitle.setObjectName("subtitle")
         layout.addWidget(subtitle)
 
@@ -364,76 +266,62 @@ class MainWindow(QMainWindow):
             devices = sd.query_devices()
         except Exception as exc:
             devices = []
-            QMessageBox.warning(self, "Audio devices unavailable",
-                                f"Не удалось получить список аудиоустройств: {exc}")
-        self.outputs = [(i, d["name"]) for i, d in enumerate(devices)
-                        if d["max_output_channels"] >= 2]
-        self.virtual_box = QComboBox()
-        self.monitor_box = QComboBox()
-        for i, name in self.outputs:
-            self.virtual_box.addItem(name, i)
-            if not any(h in name.lower() for h in VIRTUAL_HINTS):
-                self.monitor_box.addItem(name, i)
-        for i, name in self.outputs:
-            if "cable input" in name.lower() or "vb-audio" in name.lower():
-                self.virtual_box.setCurrentIndex(self.virtual_box.findData(i))
-                break
+            QMessageBox.warning(self, "Audio devices", str(exc))
+        self.input_devices = [(i, d["name"]) for i, d in enumerate(devices)
+                              if d["max_input_channels"] >= 1]
+        self.output_devices = [(i, d["name"]) for i, d in enumerate(devices)
+                               if d["max_output_channels"] >= 2]
 
-        route = QGroupBox("AUDIO ROUTING")
+        route = QGroupBox("MICROPHONE ROUTING")
         rl = QVBoxLayout(route)
-        rl.addWidget(QLabel("MICROPHONE + SYSTEM AUDIO: Windows default devices (WASAPI)"))
-        rl.addWidget(QLabel("Set your physical microphone as the Windows default input."))
-        rl.addWidget(QLabel("Processed microphone output — CABLE Input"))
-        rl.addWidget(self.virtual_box)
-        rl.addWidget(QLabel("BASS TEST output — headphones"))
-        rl.addWidget(self.monitor_box)
+        rl.addWidget(QLabel("PHYSICAL MICROPHONE"))
+        self.input_box = QComboBox()
+        for i, name in self.input_devices:
+            self.input_box.addItem(name, i)
+        rl.addWidget(self.input_box)
+        rl.addWidget(QLabel("VIRTUAL MICROPHONE OUTPUT"))
+        self.output_box = QComboBox()
+        for i, name in self.output_devices:
+            self.output_box.addItem(name, i)
+        for i, name in self.output_devices:
+            if "cable input" in name.lower():
+                self.output_box.setCurrentIndex(self.output_box.findData(i))
+                break
+        rl.addWidget(self.output_box)
+        rl.addWidget(QLabel(
+            "In Steam and each game, select the matching virtual recording device "
+            "(usually CABLE Output). Your normal headphone output stays unchanged."))
         layout.addWidget(route)
 
-        preset_row = QHBoxLayout()
-        preset_row.addWidget(QLabel("PRESET"))
-        self.preset = QComboBox()
-        self.preset.addItems(["Custom", "BASS MONSTER", "CLIPPED RADIO", "DIRTY VOICE", "Clean"])
-        self.preset.currentTextChanged.connect(self.apply_preset)
-        preset_row.addWidget(self.preset, 1)
-        layout.addLayout(preset_row)
+        eq = QGroupBox("VOICE EQ")
+        el = QVBoxLayout(eq)
+        self.sliders = {}
+        specs = [
+            ("BASS", "bass_db", -12, 18, 0, " dB"),
+            ("LOW MID", "low_mid_db", -12, 12, 0, " dB"),
+            ("PRESENCE", "presence_db", -12, 12, 0, " dB"),
+            ("TREBLE", "treble_db", -12, 12, 0, " dB"),
+        ]
+        for title, key, lo, hi, val, suffix in specs:
+            w = SliderRow(title, lo, hi, val, suffix,
+                          lambda v, k=key: self.engine.set(k, v))
+            self.sliders[key] = w
+            el.addWidget(w)
+        layout.addWidget(eq)
 
-        self.bass = SliderRow("BASS BOOST", 0, 18, 12, " dB",
-                              lambda v: self.engine.set("bass_db", float(v)))
-        self.drive = SliderRow("SATURATION", 0, 100, 18, "%",
-                               lambda v: self.engine.set("drive", v / 100))
-        self.mix = SliderRow("EFFECT MIX", 0, 100, 80, "%",
-                             lambda v: self.engine.set("mix", v / 100))
-        self.output = SliderRow("OUTPUT LEVEL", 0, 100, 60, "%",
-                                lambda v: self.engine.set("output", v / 100))
-        for w in (self.bass, self.drive, self.mix, self.output):
-            layout.addWidget(w)
-
-        echo = QGroupBox("ECHO CANCELLATION")
-        el = QVBoxLayout(echo)
-        self.aec_status = QLabel("AEC3: NOT STARTED")
-        self.aec_status.setObjectName("aec")
-        el.addWidget(self.aec_status)
-        el.addWidget(QLabel(
-            "WebRTC AEC3 + timestamp-aligned WASAPI loopback. "
-            "Echo cancellation becomes ready after the reference path is learned."))
-        layout.addWidget(echo)
-
-        test = QGroupBox("BASS TEST — DELAYED MONITOR")
-        tl = QVBoxLayout(test)
-        self.test_delay = SliderRow("MONITOR DELAY", 100, 1000, 250, " ms")
-        self.test_delay.slider.valueChanged.connect(
-            lambda value: self.engine.monitor.configure(value))
-        tl.addWidget(self.test_delay)
-        row = QHBoxLayout()
-        self.test_start = QPushButton("START BASS TEST")
-        self.test_stop = QPushButton("STOP TEST")
-        self.test_stop.setEnabled(False)
-        self.test_start.clicked.connect(self.start_test)
-        self.test_stop.clicked.connect(self.stop_test)
-        row.addWidget(self.test_start)
-        row.addWidget(self.test_stop)
-        tl.addLayout(row)
-        layout.addWidget(test)
+        fx = QGroupBox("VOICE PROCESSING")
+        fl = QVBoxLayout(fx)
+        for title, key, val in [
+            ("NOISE GATE", "gate", 15),
+            ("COMPRESSION", "compress", 25),
+            ("OUTPUT LEVEL", "output", 75),
+        ]:
+            w = SliderRow(title, 0, 100, val, "%",
+                          lambda v, k=key: self.engine.set(
+                              k, v / 100 if k == "output" else v))
+            self.sliders[key] = w
+            fl.addWidget(w)
+        layout.addWidget(fx)
 
         row = QHBoxLayout()
         self.start_button = QPushButton("START PROCESSING")
@@ -449,22 +337,19 @@ class MainWindow(QMainWindow):
         self.status.setObjectName("status")
         layout.addWidget(self.status)
         note = QLabel(
-            "In your game/voice app select CABLE Output as microphone. "
-            "Use headphones for BASS TEST. AEC3 only cancels audio present in the "
-            "Windows default playback reference; it cannot fix a duplicate mic route "
-            "or echo generated on another person's device.")
+            "One-way processing: only your physical microphone is captured and "
+            "processed. Game audio and incoming voices are never routed through "
+            "this app. No sidetone / self-monitoring is created. Select CABLE Output "
+            "as the microphone in Steam voice settings and in games that use their "
+            "own input selection. Disable any parallel selection of the physical mic.")
         note.setWordWrap(True)
         note.setObjectName("note")
         layout.addWidget(note)
 
-        self.timer = QTimer(self)
-        self.timer.setInterval(500)
-        self.timer.timeout.connect(self.refresh_health)
-
         self.setStyleSheet("""
             QMainWindow, QWidget { background:#101216; color:#e7e9ed; font-family:Segoe UI; font-size:10pt; }
             QLabel#title { font-size:25pt; font-weight:800; letter-spacing:2px; color:#f3f4f6; }
-            QLabel#subtitle { color:#9299a5; margin-bottom:12px; }
+            QLabel#subtitle { color:#9299a5; margin-bottom:10px; }
             QGroupBox { border:1px solid #343943; border-radius:8px; margin-top:10px; padding:10px; font-weight:700; color:#aeb6c3; }
             QComboBox { background:#1b2028; border:1px solid #3a414d; border-radius:5px; padding:8px; }
             QSlider::groove:horizontal { height:5px; background:#303641; border-radius:2px; }
@@ -473,113 +358,37 @@ class MainWindow(QMainWindow):
             QPushButton:disabled { background:#343943; color:#777f8b; }
             QLabel#status { color:#e3a34b; font-weight:700; padding:5px 0; }
             QLabel#note { color:#aeb6c3; font-size:9pt; }
-            QLabel#aec { color:#7bb6e8; font-weight:800; }
         """)
 
-    def apply_preset(self, name):
-        presets = {
-            "BASS MONSTER": (18, 28, 100, 48),
-            "CLIPPED RADIO": (10, 82, 100, 38),
-            "DIRTY VOICE": (14, 62, 95, 42),
-            "Clean": (0, 0, 100, 60),
-        }
-        if name in presets:
-            for widget, value in zip(
-                    (self.bass, self.drive, self.mix, self.output), presets[name]):
-                widget.slider.setValue(value)
-
     def start_audio(self):
-        if not self.virtual_box.count():
-            QMessageBox.warning(self, "Virtual cable missing",
-                                "Не найден виртуальный выход CABLE Input.")
+        if not self.input_box.count():
+            QMessageBox.warning(self, "Microphone missing",
+                                "Не найдено устройство записи.")
+            return
+        if not self.output_box.count():
+            QMessageBox.warning(self, "Virtual mic missing",
+                                "Не найден виртуальный выход. Установи VB-CABLE.")
             return
         try:
-            self.engine.start(self.virtual_box.currentData())
+            self.engine.start(self.input_box.currentData(),
+                              self.output_box.currentData())
             self.start_button.setEnabled(False)
             self.stop_button.setEnabled(True)
-            self.status.setText("● LIVE — AEC3 / VIRTUAL MIC")
-            self.timer.start()
+            self.status.setText("● LIVE — PROCESSED VIRTUAL MICROPHONE")
         except Exception as exc:
-            self.engine.stop()
             QMessageBox.critical(self, "Startup failed", str(exc))
-
-    def refresh_health(self):
-        try:
-            data = self.engine.status()
-            def find_aec_state(node):
-                if isinstance(node, dict):
-                    if "echo_path_ready" in node or "echo_path_quality_ready" in node:
-                        return node
-                    for value in node.values():
-                        found = find_aec_state(value)
-                        if found is not None:
-                            return found
-                elif isinstance(node, list):
-                    for value in node:
-                        found = find_aec_state(value)
-                        if found is not None:
-                            return found
-                return None
-            state = find_aec_state(data) or {}
-            ready = state.get("echo_path_ready", False)
-            quality = state.get("echo_path_quality_ready", False)
-            suppression = state.get("echo_suppression_db", state.get("latest_echo_suppression_db"))
-            if quality and suppression is not None:
-                self.aec_status.setText(f"AEC3: READY · measured suppression {suppression:.1f} dB")
-            elif ready:
-                self.aec_status.setText("AEC3: ADAPTING · reference path active")
-            else:
-                alignment = data.get("alignment", {}) if isinstance(data, dict) else {}
-                running = data.get("lifecycle", {}).get("running", True) if isinstance(data, dict) else True
-                if not running:
-                    self.aec_status.setText("AEC3: CAPTURE NOT RUNNING")
-                elif isinstance(alignment, dict) and alignment.get("degraded"):
-                    self.aec_status.setText("AEC3: ALIGNMENT DEGRADED — CHECK AUDIO DEVICES")
-                else:
-                    self.aec_status.setText("AEC3: WAITING FOR ACTIVE PLAYBACK REFERENCE")
-        except Exception as exc:
-            self.aec_status.setText("AEC3 ERROR — processing stopped")
             self.status.setText("● ERROR")
-            self.timer.stop()
-            QMessageBox.critical(self, "Audio capture failed", str(exc))
-            self.stop_audio()
-
-    def start_test(self):
-        if not self.engine.running:
-            QMessageBox.information(self, "Start processing first",
-                                    "Сначала нажми START PROCESSING.")
-            return
-        try:
-            if not self.monitor_box.count():
-                raise RuntimeError("Не найден отдельный выход для BASS TEST.")
-            self.engine.start_monitor(
-                self.monitor_box.currentData(), self.test_delay.slider.value())
-            self.test_start.setEnabled(False)
-            self.test_stop.setEnabled(True)
-        except Exception as exc:
-            QMessageBox.critical(self, "BASS TEST", str(exc))
-
-    def stop_test(self):
-        self.engine.stop_monitor()
-        self.test_start.setEnabled(True)
-        self.test_stop.setEnabled(False)
 
     def stop_audio(self):
-        self.timer.stop()
         try:
             self.engine.stop()
         except Exception as exc:
             QMessageBox.warning(self, "Audio shutdown", str(exc))
-        finally:
-            self.start_button.setEnabled(True)
-            self.stop_button.setEnabled(False)
-            self.test_start.setEnabled(True)
-            self.test_stop.setEnabled(False)
-            self.aec_status.setText("AEC3: NOT STARTED")
-            self.status.setText("● STOPPED")
+        self.start_button.setEnabled(True)
+        self.stop_button.setEnabled(False)
+        self.status.setText("● STOPPED")
 
     def closeEvent(self, event):
-        self.timer.stop()
         try:
             self.engine.stop()
         finally:
