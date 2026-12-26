@@ -20,12 +20,13 @@ VIRTUAL_HINTS = ("cable input", "vb-audio", "voicemeeter", "virtual")
 
 class AudioRing:
     """Bounded mono float ring buffer."""
-    def __init__(self, seconds=2):
+    def __init__(self, seconds=0.25):
         self.data = np.zeros(int(RATE * seconds), dtype=np.float32)
         self.write_pos = 0
         self.read_pos = 0
         self.lock = threading.Lock()
         self.underruns = 0
+        self.overruns = 0
 
     def push(self, samples):
         samples = np.asarray(samples, dtype=np.float32).reshape(-1)
@@ -41,6 +42,7 @@ class AudioRing:
             overflow = self.write_pos + len(samples) - self.read_pos - cap
             if overflow > 0:
                 self.read_pos += overflow
+                self.overruns += 1
             pos = self.write_pos % cap
             first = min(len(samples), cap - pos)
             self.data[pos:pos + first] = samples[:first]
@@ -70,7 +72,7 @@ class AudioEngine:
         self.input_stream = None
         self.output_stream = None
         self.output_fifo = AudioRing()
-        self.frame_queue = queue.Queue(maxsize=40)
+        self.frame_queue = queue.Queue(maxsize=8)
         self.worker_stop = threading.Event()
         self.worker = None
         self.lock = threading.Lock()
@@ -92,6 +94,9 @@ class AudioEngine:
         self.lp3k = 0.0
         self.noise_floor = 0.002
         self.dropped_frames = 0
+        self.input_status_count = 0
+        self.output_status_count = 0
+        self.output_channels = 2
 
     def set(self, key, value):
         with self.lock:
@@ -99,20 +104,30 @@ class AudioEngine:
 
     def _mic_callback(self, indata, frames, time_info, status):
         if status:
-            # PortAudio status is non-fatal unless stream itself fails.
-            pass
+            self.input_status_count += 1
+        mono = np.asarray(indata[:, 0], dtype=np.float32).copy()
         try:
-            mono = np.asarray(indata[:, 0], dtype=np.float32).copy()
             self.frame_queue.put_nowait(mono)
         except queue.Full:
+            # Drop the oldest frame, not the newest: avoid growing speech delay.
+            try:
+                self.frame_queue.get_nowait()
+                self.frame_queue.task_done()
+            except queue.Empty:
+                pass
             self.dropped_frames += 1
+            try:
+                self.frame_queue.put_nowait(mono)
+            except queue.Full:
+                self.dropped_frames += 1
 
     def _output_callback(self, outdata, frames, time_info, status):
+        if status:
+            self.output_status_count += 1
         mono = self.output_fifo.pop(frames)
         outdata.fill(0)
-        outdata[:, 0] = mono
-        if outdata.shape[1] > 1:
-            outdata[:, 1] = mono
+        for channel in range(outdata.shape[1]):
+            outdata[:, channel] = mono
 
     @staticmethod
     def _one_pole(x, cutoff, previous):
@@ -225,8 +240,8 @@ class AudioEngine:
     def start(self, input_id, output_id):
         self.stop()
         self.last_error = None
-        self.output_fifo = AudioRing()
-        self.frame_queue = queue.Queue(maxsize=40)
+        self.output_fifo = AudioRing(seconds=0.25)
+        self.frame_queue = queue.Queue(maxsize=8)
         self.worker_stop.clear()
         self.lp130 = self.lp300 = self.lp3k = 0.0
         self.radio_low = self.radio_high = 0.0
@@ -238,17 +253,31 @@ class AudioEngine:
                                        name="MicDSP", daemon=True)
         self.worker.start()
         try:
-            # Start output first so the game never receives the raw mic directly.
+            # Validate both endpoints before opening either stream.
+            in_info = sd.query_devices(input_id)
+            out_info = sd.query_devices(output_id)
+            if int(in_info.get("max_input_channels", 0)) < 1:
+                raise RuntimeError("Выбранное устройство не является микрофонным входом.")
+            max_out = int(out_info.get("max_output_channels", 0))
+            if max_out < 1:
+                raise RuntimeError("Выбранное устройство не поддерживает вывод.")
+            self.output_channels = 2 if max_out >= 2 else 1
+            try:
+                sd.check_input_settings(device=input_id, channels=1, samplerate=RATE, dtype="float32")
+                sd.check_output_settings(device=output_id, channels=self.output_channels, samplerate=RATE, dtype="float32")
+            except Exception as exc:
+                raise RuntimeError("Устройство не поддерживает 48 kHz / float32. Выставь 48 kHz в Windows или выбери другое устройство. " + str(exc)) from exc
+            # Output-only route: never capture system/game playback or monitor to speakers.
             self.output_stream = sd.OutputStream(
-                device=output_id, samplerate=RATE, channels=2,
+                device=output_id, samplerate=RATE, channels=self.output_channels,
                 dtype="float32", blocksize=BLOCK,
-                callback=self._output_callback, latency="low"
+                callback=self._output_callback, latency="high"
             )
             self.output_stream.start()
             self.input_stream = sd.InputStream(
                 device=input_id, samplerate=RATE, channels=1,
                 dtype="float32", blocksize=BLOCK,
-                callback=self._mic_callback, latency="low"
+                callback=self._mic_callback, latency="high"
             )
             self.input_stream.start()
             self.running = True
@@ -272,9 +301,18 @@ class AudioEngine:
                 except Exception as exc:
                     errors.append(str(exc))
         if self.worker and self.worker.is_alive():
-            self.worker.join(timeout=3.0)
+            self.worker.join(timeout=1.5)
+        if self.worker and self.worker.is_alive():
+            errors.append("DSP worker did not stop in time")
         self.worker = None
         self.running = False
+        self.output_fifo = AudioRing(seconds=0.25)
+        try:
+            while True:
+                self.frame_queue.get_nowait()
+                self.frame_queue.task_done()
+        except queue.Empty:
+            pass
         if errors:
             raise RuntimeError("; ".join(errors))
 
@@ -322,10 +360,14 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             devices = []
             QMessageBox.warning(self, "Audio devices", str(exc))
-        self.input_devices = [(i, d["name"]) for i, d in enumerate(devices)
-                              if d["max_input_channels"] >= 1]
+        self.input_devices = [
+            (i, d["name"]) for i, d in enumerate(devices)
+            if d["max_input_channels"] >= 1
+            and not any(tag in d["name"].lower() for tag in
+                        ("loopback", "stereo mix", "what u hear", "cable output", "voicemeeter", "virtual"))
+        ]
         self.output_devices = [(i, d["name"]) for i, d in enumerate(devices)
-                               if d["max_output_channels"] >= 2]
+                               if d["max_output_channels"] >= 1]
 
         tabs = QTabWidget()
         processor_page = QWidget()
@@ -435,7 +477,9 @@ class MainWindow(QMainWindow):
             "processed. Game audio and incoming voices are never routed through "
             "this app. No sidetone / self-monitoring is created. Select CABLE Output "
             "as the microphone in Steam voice settings and in games that use their "
-            "own input selection. Disable any parallel selection of the physical mic.")
+            "own input selection. Disable any parallel selection of the physical mic. "
+            "In Windows Sound > Recording > Microphone Properties > Listen, keep "
+            "'Listen to this device' OFF. Never select Stereo Mix / loopback as input.")
         note.setWordWrap(True)
         note.setObjectName("note")
         layout.addWidget(note)
@@ -470,6 +514,15 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Virtual mic missing",
                                 "Не найден виртуальный выход. Установи VB-CABLE.")
             return
+        output_name = self.output_box.currentText().lower()
+        if not any(tag in output_name for tag in ("cable input", "vb-audio", "voicemeeter", "virtual")):
+            answer = QMessageBox.warning(
+                self, "Check output device",
+                "Выбран неочевидный виртуальный выход. Для Steam нужен VB-CABLE Input "
+                "(в игре он отображается как CABLE Output). Продолжить?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if answer != QMessageBox.Yes:
+                return
         try:
             self.engine.start(self.input_box.currentData(),
                               self.output_box.currentData())
