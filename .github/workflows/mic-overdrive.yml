@@ -23,7 +23,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r MIC-OVERDRIVE/requirements.txt pyinstaller
       - name: Build executable
-        run: pyinstaller --noconfirm --clean --windowed --name MIC-OVERDRIVE --collect-all sounddevice MIC-OVERDRIVE/main.py
+        run: pyinstaller --noconfirm --clean --windowed --name MIC-OVERDRIVE --collect-all sounddevice --collect-all soundcard MIC-OVERDRIVE/main.py
       - name: Upload executable
         uses: actions/upload-artifact@v4
         with:
