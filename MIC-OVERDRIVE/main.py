@@ -81,6 +81,7 @@ class AudioEngine:
         self.last_error = None
         self.lp130 = 0.0
         self.lp300 = 0.0
+        self.lp3k = 0.0
         self.noise_floor = 0.002
         self.dropped_frames = 0
 
@@ -123,17 +124,14 @@ class AudioEngine:
 
         low130, self.lp130 = self._one_pole(x, 130.0, self.lp130)
         low300, self.lp300 = self._one_pole(x, 300.0, self.lp300)
+        low3k, self.lp3k = self._one_pole(x, 3000.0, self.lp3k)
         low_mid = low300 - low130
-        mid = x - low300
-
-        # Gentle presence/treble tilt via high-pass bands.
-        low3k, _ = self._one_pole(x, 3000.0, 0.0)
+        presence = low3k - low300
         high = x - low3k
-        y = x
-        y += low130 * (10.0 ** (p["bass_db"] / 20.0) - 1.0)
-        y += low_mid * (10.0 ** (p["low_mid_db"] / 20.0) - 1.0)
-        y += mid * (10.0 ** (p["presence_db"] / 20.0) - 1.0)
-        y += high * (10.0 ** (p["treble_db"] / 20.0) - 1.0)
+        y = (low130 * (10.0 ** (p["bass_db"] / 20.0)) +
+             low_mid * (10.0 ** (p["low_mid_db"] / 20.0)) +
+             presence * (10.0 ** (p["presence_db"] / 20.0)) +
+             high * (10.0 ** (p["treble_db"] / 20.0)))
 
         # Adaptive gate with a slow noise-floor estimate.
         rms = float(np.sqrt(np.mean(x * x) + 1e-12))
@@ -177,7 +175,7 @@ class AudioEngine:
         self.output_fifo = AudioRing()
         self.frame_queue = queue.Queue(maxsize=40)
         self.worker_stop.clear()
-        self.lp130 = self.lp300 = 0.0
+        self.lp130 = self.lp300 = self.lp3k = 0.0
         self.dropped_frames = 0
         self.worker = threading.Thread(target=self._worker_loop,
                                        name="MicDSP", daemon=True)
