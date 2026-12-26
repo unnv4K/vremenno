@@ -1,0 +1,32 @@
+name: Build MIC OVERDRIVE (Windows)
+
+on:
+  push:
+    paths:
+      - 'MIC-OVERDRIVE/**'
+      - '.github/workflows/mic-overdrive.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+n    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r MIC-OVERDRIVE/requirements.txt pyinstaller
+      - name: Build executable
+        run: pyinstaller --noconfirm --clean --windowed --name MIC-OVERDRIVE --collect-all sounddevice --collect-all _sounddevice_data MIC-OVERDRIVE/main.py
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: MIC-OVERDRIVE-Windows
+          path: dist/MIC-OVERDRIVE/
+          if-no-files-found: error
