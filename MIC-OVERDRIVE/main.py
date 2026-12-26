@@ -216,15 +216,15 @@ class AudioEngine:
             stream_delay_ms=50,
             echo_path_warmup_s=7.5,
         )
-        self.capture = AecCapture(
-            config,
-            on_frame=self._on_frame,
-            on_event=self._capture_event,
-            reference_device=None,
-            microphone_device=None,
-            console_diagnostics=True,
-        )
         try:
+            self.capture = AecCapture(
+                config,
+                on_frame=self._on_frame,
+                on_event=self._capture_event,
+                reference_device=None,
+                microphone_device=None,
+                console_diagnostics=True,
+            )
             self.capture.start()
             self.output_stream = sd.OutputStream(
                 device=output_id,
