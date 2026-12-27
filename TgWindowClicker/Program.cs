@@ -33,10 +33,15 @@ internal sealed class MainForm : Form
     [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
     [DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
     [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
+    [DllImport("user32.dll")] private static extern bool ScreenToClient(IntPtr hwnd, ref POINT point);
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT point);
+    [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr child);
     [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
 
     [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; public POINT(int x, int y) { X = x; Y = y; } }
     private const uint PW_RENDERFULLCONTENT = 2;
     private const uint WM_MOUSEMOVE = 0x0200, WM_LBUTTONDOWN = 0x0201, WM_LBUTTONUP = 0x0202;
     private const int MK_LBUTTON = 0x0001;
@@ -51,11 +56,11 @@ internal sealed class MainForm : Form
     private readonly Button startButton = new() { Text = "Старт", AutoSize = true, Enabled = false };
     private readonly Button stopButton = new() { Text = "Стоп", AutoSize = true, Enabled = false };
     private readonly System.Windows.Forms.Timer captureTimer = new() { Interval = 500 };
-    private readonly System.Windows.Forms.Timer clickTimer = new();
+    private System.Threading.Timer? clickTimer;
     private IntPtr selectedHwnd;
     private Bitmap? currentFrame;
     private Point? clickPoint;
-    private bool running;
+    private volatile bool running;
 
     public MainForm()
     {
@@ -80,7 +85,6 @@ internal sealed class MainForm : Form
         startButton.Click += (_, _) => StartClicking();
         stopButton.Click += (_, _) => StopClicking("Остановлено.");
         captureTimer.Tick += (_, _) => CaptureSelectedWindow();
-        clickTimer.Tick += (_, _) => SendBackgroundClick();
         FormClosing += (_, _) => { StopClicking("Закрыто."); captureTimer.Stop(); currentFrame?.Dispose(); };
         RefreshWindows(); captureTimer.Start();
     }
@@ -212,8 +216,8 @@ internal sealed class MainForm : Form
     {
         if (selectedHwnd == IntPtr.Zero || clickPoint == null || !IsWindow(selectedHwnd)) return;
         running = true;
-        clickTimer.Interval = (int)interval.Value * 1000;
-        clickTimer.Start();
+        clickTimer?.Dispose();
+        clickTimer = new System.Threading.Timer(_ => SendBackgroundClick(), null, (int)interval.Value * 1000, (int)interval.Value * 1000);
         startButton.Enabled = false;
         stopButton.Enabled = true;
         windows.Enabled = false;
@@ -224,24 +228,59 @@ internal sealed class MainForm : Form
 
     private void SendBackgroundClick()
     {
-        if (!running || selectedHwnd == IntPtr.Zero || clickPoint == null || !IsWindow(selectedHwnd))
+        if (!running) return;
+
+        if (selectedHwnd == IntPtr.Zero || clickPoint == null || !IsWindow(selectedHwnd))
         {
-            StopClicking("Окно недоступно — остановлено.");
+            if (!IsDisposed && IsHandleCreated)
+            {
+                try { BeginInvoke(new Action(() => StopClicking("Окно недоступно — остановлено."))); }
+                catch (InvalidOperationException) { }
+            }
             return;
         }
 
+        // Convert Telegram client coordinates to screen coordinates.
         var p = clickPoint.Value;
-        IntPtr lp = (IntPtr)((p.Y << 16) | (p.X & 0xFFFF));
-        PostMessage(selectedHwnd, WM_MOUSEMOVE, IntPtr.Zero, lp);
-        PostMessage(selectedHwnd, WM_LBUTTONDOWN, (IntPtr)MK_LBUTTON, lp);
-        PostMessage(selectedHwnd, WM_LBUTTONUP, IntPtr.Zero, lp);
-        status.Text = $"Последний клик: {DateTime.Now:HH:mm:ss}. Следующий через {(int)interval.Value} с.";
+        var screenPoint = new POINT(p.X, p.Y);
+        if (!ClientToScreen(selectedHwnd, ref screenPoint)) return;
+
+        // Route the click to the child control under the selected point when possible.
+        IntPtr target = WindowFromPoint(screenPoint);
+        if (target == IntPtr.Zero || (target != selectedHwnd && !IsChild(selectedHwnd, target)))
+            target = selectedHwnd;
+
+        var targetPoint = screenPoint;
+        if (target != selectedHwnd && !ScreenToClient(target, ref targetPoint))
+        {
+            target = selectedHwnd;
+            targetPoint = new POINT(p.X, p.Y);
+        }
+
+        IntPtr lp = (IntPtr)(((targetPoint.Y & 0xFFFF) << 16) | (targetPoint.X & 0xFFFF));
+        PostMessage(target, WM_MOUSEMOVE, IntPtr.Zero, lp);
+        PostMessage(target, WM_LBUTTONDOWN, (IntPtr)MK_LBUTTON, lp);
+        PostMessage(target, WM_LBUTTONUP, IntPtr.Zero, lp);
+
+        SetStatus($"Последний клик: {DateTime.Now:HH:mm:ss}. Следующий через {(int)interval.Value} с.");
+    }
+
+    private void SetStatus(string message)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        if (InvokeRequired)
+        {
+            try { BeginInvoke(new Action(() => { if (!IsDisposed) status.Text = message; })); }
+            catch (InvalidOperationException) { }
+        }
+        else status.Text = message;
     }
 
     private void StopClicking(string message)
     {
         running = false;
-        clickTimer.Stop();
+        clickTimer?.Dispose();
+        clickTimer = null;
         stopButton.Enabled = false;
         startButton.Enabled = selectedHwnd != IntPtr.Zero && clickPoint != null;
         windows.Enabled = true;
