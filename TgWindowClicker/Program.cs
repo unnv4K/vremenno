@@ -588,14 +588,14 @@ internal sealed class MainForm : Form
 
         if (!IsSelectedTelegramWindowValid() && !TryReattachSelectedWindow())
         {
-            RequestStop("Окно Telegram потеряно или неоднозначно. Обнови список окон и выбери его заново.");
-            return false;
+            SetStatus("Окно Telegram пока не найдено или найдено несколько подходящих окон. Продолжаю поиск.");
+            return true; // Keep the worker alive and retry automatically on the next tick.
         }
 
         if (clickPoint == null || !GetClientRect(selectedHwnd, out var rect))
         {
-            RequestStop("Не удалось получить область окна Telegram. Клики остановлены.");
-            return false;
+            SetStatus("Не удалось прочитать область Telegram. Повторяю проверку.");
+            return true;
         }
 
         var p = clickPoint.Value;
@@ -610,8 +610,9 @@ internal sealed class MainForm : Form
         var screenPoint = new POINT(p.X, p.Y);
         if (!ClientToScreen(selectedHwnd, ref screenPoint))
         {
-            RequestStop("Не удалось преобразовать координаты клика. Клики остановлены.");
-            return false;
+            consecutiveFailures++;
+            SetStatus($"Не удалось преобразовать координаты ({consecutiveFailures}). Повторяю.");
+            return true;
         }
 
         IntPtr target = selectedHwnd;
@@ -637,8 +638,9 @@ internal sealed class MainForm : Form
         var targetPoint = screenPoint;
         if (target != selectedHwnd && !ScreenToClient(target, ref targetPoint))
         {
-            RequestStop("Не удалось преобразовать координаты дочернего элемента. Клики остановлены.");
-            return false;
+            consecutiveFailures++;
+            SetStatus($"Не удалось преобразовать координаты элемента ({consecutiveFailures}). Повторяю.");
+            return true;
         }
         if (target == selectedHwnd)
             targetPoint = new POINT(p.X, p.Y);
@@ -654,11 +656,8 @@ internal sealed class MainForm : Form
             WriteLog($"Windows отклонила сообщение мыши. Серия ошибок: {consecutiveFailures}/3.");
             SetStatus($"Windows отклонила сообщение мыши ({consecutiveFailures}/3).");
             if (consecutiveFailures >= 3)
-            {
-                RequestStop("Три ошибки отправки подряд. Клики остановлены, чтобы не создавать ложное ощущение работы.");
-                return false;
-            }
-            return true; // Retry on the next scheduled tick after a transient failure.
+                SetStatus($"Telegram пока не принимает сообщения мыши ({consecutiveFailures} ошибок подряд). Продолжаю повторные попытки.");
+            return true; // Keep retrying; a later successful post resets the failure counter.
         }
 
         consecutiveFailures = 0;
