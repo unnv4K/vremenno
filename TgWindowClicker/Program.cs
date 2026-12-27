@@ -10,22 +10,116 @@ namespace TgWindowClicker;
 
 internal static class Program
 {
+    private const string WatchdogMutexName = @"Local\TelegramWindowClicker.Watchdog";
+    private const string WorkerMutexName = @"Local\TelegramWindowClicker.Worker";
+    private static readonly string LogDirectory = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "TelegramWindowClicker");
+    private static readonly string LogPath = Path.Combine(LogDirectory, "clicker.log");
+
     [STAThread]
     static void Main(string[] args)
     {
-        using var mutex = new Mutex(true, @"Local\TelegramWindowClicker.Singleton", out bool createdNew);
+        bool workerMode = args.Any(x => x.Equals("--worker", StringComparison.OrdinalIgnoreCase));
+        using var mutex = new Mutex(true, workerMode ? WorkerMutexName : WatchdogMutexName, out bool createdNew);
         if (!createdNew)
             return;
 
+        if (workerMode)
+            RunWorker(args);
+        else
+            RunWatchdog(args);
+    }
+
+    private static void RunWorker(string[] args)
+    {
         try
         {
             MainForm.StartInTray = args.Any(x => x.Equals("--tray", StringComparison.OrdinalIgnoreCase));
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             ApplicationConfiguration.Initialize();
             Application.Run(new MainForm());
         }
-        finally
+        catch (Exception ex)
         {
-            mutex.ReleaseMutex();
+            WriteLog($"Рабочий процесс аварийно завершился: {ex}");
+            Environment.ExitCode = 1;
+        }
+    }
+
+    private static void RunWatchdog(string[] args)
+    {
+        string? exePath = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(exePath))
+        {
+            WriteLog("Сторож не смог определить путь к EXE.");
+            return;
+        }
+
+        bool startInTray = args.Any(x => x.Equals("--tray", StringComparison.OrdinalIgnoreCase));
+        int crashCount = 0;
+
+        while (true)
+        {
+            var startedAt = DateTime.UtcNow;
+            try
+            {
+                var startInfo = new ProcessStartInfo
+                {
+                    FileName = exePath,
+                    UseShellExecute = false,
+                    WorkingDirectory = AppContext.BaseDirectory
+                };
+                startInfo.ArgumentList.Add("--worker");
+                if (startInTray)
+                    startInfo.ArgumentList.Add("--tray");
+
+                using var worker = Process.Start(startInfo);
+                if (worker == null)
+                {
+                    WriteLog("Сторож не смог запустить рабочий процесс.");
+                    return;
+                }
+
+                WriteLog($"Рабочий процесс запущен. PID={worker.Id}.");
+                worker.WaitForExit();
+
+                if (worker.ExitCode == 0)
+                {
+                    WriteLog("Рабочий процесс завершён штатно.");
+                    return;
+                }
+
+                var uptime = DateTime.UtcNow - startedAt;
+                crashCount = uptime > TimeSpan.FromMinutes(10) ? 1 : crashCount + 1;
+                if (crashCount > 5)
+                {
+                    WriteLog("Рабочий процесс завершался с ошибкой более пяти раз подряд. Автоперезапуск остановлен.");
+                    return;
+                }
+
+                int delaySeconds = Math.Min(30, 2 * crashCount);
+                WriteLog($"Рабочий процесс завершился с кодом {worker.ExitCode}. Перезапуск через {delaySeconds} с.");
+                Thread.Sleep(TimeSpan.FromSeconds(delaySeconds));
+            }
+            catch (Exception ex)
+            {
+                WriteLog($"Ошибка сторожа: {ex}");
+                Thread.Sleep(TimeSpan.FromSeconds(10));
+            }
+        }
+    }
+
+    internal static void WriteLog(string message)
+    {
+        try
+        {
+            Directory.CreateDirectory(LogDirectory);
+            File.AppendAllText(LogPath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {message}{Environment.NewLine}");
+        }
+        catch
+        {
+            // Logging must never crash the watchdog or the clicker.
         }
     }
 }
@@ -140,18 +234,7 @@ internal sealed class MainForm : Form
         WriteLog("Программа запущена.");
     }
 
-    private static void WriteLog(string message)
-    {
-        try
-        {
-            Directory.CreateDirectory(LogDirectory);
-            File.AppendAllText(LogPath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {message}{Environment.NewLine}");
-        }
-        catch
-        {
-            // Logging must never crash the clicker.
-        }
-    }
+    private static void WriteLog(string message) => Program.WriteLog(message);
 
     private void OpenLogFolder()
     {
