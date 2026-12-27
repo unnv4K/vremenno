@@ -198,7 +198,7 @@ internal sealed class MainForm : Form
 
     private void HandleFormClosing(object? sender, FormClosingEventArgs e)
     {
-        if (!allowExit)
+        if (!allowExit && e.CloseReason == CloseReason.UserClosing)
         {
             e.Cancel = true;
             HideToTray();
@@ -206,6 +206,7 @@ internal sealed class MainForm : Form
             return;
         }
 
+        allowExit = true;
         StopClicking("Программа завершает работу.");
         captureTimer.Stop();
     }
