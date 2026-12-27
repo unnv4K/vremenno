@@ -61,6 +61,7 @@ internal sealed class MainForm : Form
     private Bitmap? currentFrame;
     private Point? clickPoint;
     private volatile bool running;
+    private int activeIntervalSeconds = 7;
 
     public MainForm()
     {
@@ -216,8 +217,9 @@ internal sealed class MainForm : Form
     {
         if (selectedHwnd == IntPtr.Zero || clickPoint == null || !IsWindow(selectedHwnd)) return;
         running = true;
+        activeIntervalSeconds = (int)interval.Value;
         clickTimer?.Dispose();
-        clickTimer = new System.Threading.Timer(_ => SendBackgroundClick(), null, (int)interval.Value * 1000, (int)interval.Value * 1000);
+        clickTimer = new System.Threading.Timer(_ => SendBackgroundClick(), null, activeIntervalSeconds * 1000, activeIntervalSeconds * 1000);
         startButton.Enabled = false;
         stopButton.Enabled = true;
         windows.Enabled = false;
@@ -262,7 +264,7 @@ internal sealed class MainForm : Form
         PostMessage(target, WM_LBUTTONDOWN, (IntPtr)MK_LBUTTON, lp);
         PostMessage(target, WM_LBUTTONUP, IntPtr.Zero, lp);
 
-        SetStatus($"Последний клик: {DateTime.Now:HH:mm:ss}. Следующий через {(int)interval.Value} с.");
+        SetStatus($"Последний клик: {DateTime.Now:HH:mm:ss}. Следующий через {activeIntervalSeconds} с.");
     }
 
     private void SetStatus(string message)
