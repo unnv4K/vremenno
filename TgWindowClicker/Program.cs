@@ -20,7 +20,8 @@ internal sealed class WindowItem
 {
     public IntPtr Handle { get; init; }
     public string Title { get; init; } = "";
-    public override string ToString() => Title;
+    public string ProcessName { get; init; } = "";
+    public override string ToString() => $"{Title}  [{ProcessName}]";
 }
 
 internal sealed class MainForm : Form
@@ -33,18 +34,19 @@ internal sealed class MainForm : Form
     [DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
     [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
-    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
 
     [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
     private const uint PW_RENDERFULLCONTENT = 2;
     private const uint WM_MOUSEMOVE = 0x0200, WM_LBUTTONDOWN = 0x0201, WM_LBUTTONUP = 0x0202;
     private const int MK_LBUTTON = 0x0001;
+    private static readonly uint OwnProcessId = (uint)Environment.ProcessId;
 
-    private readonly ComboBox windows = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 330 };
+    private readonly ComboBox windows = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 390 };
     private readonly PictureBox preview = new() { Dock = DockStyle.Fill, BackColor = Color.FromArgb(22, 24, 28), SizeMode = PictureBoxSizeMode.Zoom, Cursor = Cursors.Cross };
     private readonly NumericUpDown interval = new() { Minimum = 1, Maximum = 3600, Value = 7, Width = 80 };
     private readonly Label pointLabel = new() { AutoSize = true, Text = "Точка: не выбрана" };
-    private readonly Label status = new() { AutoSize = true, Text = "Выбери окно Telegram и точку на предпросмотре." };
+    private readonly Label status = new() { AutoSize = true, Text = "Выбери окно Telegram Desktop и точку на предпросмотре." };
     private readonly Button refreshButton = new() { Text = "Обновить окна", AutoSize = true };
     private readonly Button startButton = new() { Text = "Старт", AutoSize = true, Enabled = false };
     private readonly Button stopButton = new() { Text = "Стоп", AutoSize = true, Enabled = false };
@@ -83,25 +85,69 @@ internal sealed class MainForm : Form
         RefreshWindows(); captureTimer.Start();
     }
 
+    private static bool IsTelegramProcess(uint processId, out string processName)
+    {
+        processName = "";
+        if (processId == 0 || processId == OwnProcessId) return false;
+
+        try
+        {
+            using var process = Process.GetProcessById((int)processId);
+            processName = process.ProcessName;
+            return processName.Equals("Telegram", StringComparison.OrdinalIgnoreCase)
+                || processName.Equals("TelegramDesktop", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private void RefreshWindows()
     {
         var previous = selectedHwnd;
         windows.Items.Clear();
         var found = new List<WindowItem>();
+
         EnumWindows((hwnd, _) =>
         {
             if (!IsWindowVisible(hwnd)) return true;
-            var sb = new StringBuilder(512); GetWindowText(hwnd, sb, sb.Capacity);
+
+            GetWindowThreadProcessId(hwnd, out uint processId);
+            if (!IsTelegramProcess(processId, out string processName)) return true;
+
+            if (!GetClientRect(hwnd, out var r) || r.Right - r.Left < 150 || r.Bottom - r.Top < 120)
+                return true;
+
+            var sb = new StringBuilder(512);
+            GetWindowText(hwnd, sb, sb.Capacity);
             var title = sb.ToString();
-            if (title.Contains("Telegram", StringComparison.OrdinalIgnoreCase) && GetClientRect(hwnd, out var r) && r.Right - r.Left > 100 && r.Bottom - r.Top > 100)
-                found.Add(new WindowItem { Handle = hwnd, Title = title });
+            if (string.IsNullOrWhiteSpace(title)) title = "Telegram Desktop";
+
+            found.Add(new WindowItem { Handle = hwnd, Title = title, ProcessName = processName });
             return true;
         }, IntPtr.Zero);
+
         foreach (var item in found) windows.Items.Add(item);
+
         var index = found.FindIndex(x => x.Handle == previous);
         if (index < 0 && found.Count > 0) index = 0;
-        if (index >= 0) windows.SelectedIndex = index;
-        status.Text = found.Count == 0 ? "Окно Telegram не найдено. Открой Telegram Desktop." : $"Найдено окон: {found.Count}.";
+        if (index >= 0)
+        {
+            windows.SelectedIndex = index;
+            status.Text = $"Найдено окон Telegram: {found.Count}.";
+        }
+        else
+        {
+            selectedHwnd = IntPtr.Zero;
+            preview.Image = null;
+            currentFrame?.Dispose();
+            currentFrame = null;
+            clickPoint = null;
+            pointLabel.Text = "Точка: не выбрана";
+            startButton.Enabled = false;
+            status.Text = "Telegram Desktop не найден. Открой приложение и нажми «Обновить окна».";
+        }
     }
 
     private void SelectWindow()
@@ -109,8 +155,11 @@ internal sealed class MainForm : Form
         if (running) StopClicking("Окно изменено — остановлено.");
         if (windows.SelectedItem is WindowItem item)
         {
-            selectedHwnd = item.Handle; clickPoint = null; pointLabel.Text = "Точка: не выбрана";
-            startButton.Enabled = false; status.Text = "Нажми по нужной точке на предпросмотре.";
+            selectedHwnd = item.Handle;
+            clickPoint = null;
+            pointLabel.Text = "Точка: не выбрана";
+            startButton.Enabled = false;
+            status.Text = "Нажми по нужной точке на предпросмотре.";
             CaptureSelectedWindow();
         }
         else selectedHwnd = IntPtr.Zero;
@@ -121,6 +170,7 @@ internal sealed class MainForm : Form
         if (selectedHwnd == IntPtr.Zero || !IsWindow(selectedHwnd) || !GetClientRect(selectedHwnd, out var r)) return;
         int w = r.Right - r.Left, h = r.Bottom - r.Top;
         if (w < 1 || h < 1 || w > 8000 || h > 8000) return;
+
         var bmp = new Bitmap(w, h);
         using (var g = Graphics.FromImage(bmp))
         {
@@ -128,9 +178,19 @@ internal sealed class MainForm : Form
             bool ok;
             try { ok = PrintWindow(selectedHwnd, hdc, PW_RENDERFULLCONTENT); }
             finally { g.ReleaseHdc(hdc); }
-            if (!ok) { bmp.Dispose(); status.Text = "Windows не смог захватить содержимое окна (PrintWindow)."; return; }
+
+            if (!ok)
+            {
+                bmp.Dispose();
+                status.Text = "Windows не смог захватить содержимое окна (PrintWindow).";
+                return;
+            }
         }
-        var old = currentFrame; currentFrame = bmp; preview.Image = bmp; old?.Dispose();
+
+        var old = currentFrame;
+        currentFrame = bmp;
+        preview.Image = bmp;
+        old?.Dispose();
     }
 
     private void PreviewClicked(object? sender, MouseEventArgs e)
@@ -141,6 +201,7 @@ internal sealed class MainForm : Form
         float left = (preview.ClientSize.Width - shownW) / 2f, top = (preview.ClientSize.Height - shownH) / 2f;
         float x = (e.X - left) / scale, y = (e.Y - top) / scale;
         if (x < 0 || y < 0 || x >= currentFrame.Width || y >= currentFrame.Height) return;
+
         clickPoint = new Point((int)x, (int)y);
         pointLabel.Text = $"Точка: {clickPoint.Value.X}, {clickPoint.Value.Y}";
         startButton.Enabled = selectedHwnd != IntPtr.Zero && !running;
@@ -150,15 +211,25 @@ internal sealed class MainForm : Form
     private void StartClicking()
     {
         if (selectedHwnd == IntPtr.Zero || clickPoint == null || !IsWindow(selectedHwnd)) return;
-        running = true; clickTimer.Interval = (int)interval.Value * 1000; clickTimer.Start();
-        startButton.Enabled = false; stopButton.Enabled = true; windows.Enabled = false; refreshButton.Enabled = false;
+        running = true;
+        clickTimer.Interval = (int)interval.Value * 1000;
+        clickTimer.Start();
+        startButton.Enabled = false;
+        stopButton.Enabled = true;
+        windows.Enabled = false;
+        refreshButton.Enabled = false;
         status.Text = "Работает. Клик отправляется выбранному окну Telegram.";
         SendBackgroundClick();
     }
 
     private void SendBackgroundClick()
     {
-        if (!running || selectedHwnd == IntPtr.Zero || clickPoint == null || !IsWindow(selectedHwnd)) { StopClicking("Окно недоступно — остановлено."); return; }
+        if (!running || selectedHwnd == IntPtr.Zero || clickPoint == null || !IsWindow(selectedHwnd))
+        {
+            StopClicking("Окно недоступно — остановлено.");
+            return;
+        }
+
         var p = clickPoint.Value;
         IntPtr lp = (IntPtr)((p.Y << 16) | (p.X & 0xFFFF));
         PostMessage(selectedHwnd, WM_MOUSEMOVE, IntPtr.Zero, lp);
@@ -169,8 +240,12 @@ internal sealed class MainForm : Form
 
     private void StopClicking(string message)
     {
-        running = false; clickTimer.Stop(); stopButton.Enabled = false;
+        running = false;
+        clickTimer.Stop();
+        stopButton.Enabled = false;
         startButton.Enabled = selectedHwnd != IntPtr.Zero && clickPoint != null;
-        windows.Enabled = true; refreshButton.Enabled = true; status.Text = message;
+        windows.Enabled = true;
+        refreshButton.Enabled = true;
+        status.Text = message;
     }
 }
