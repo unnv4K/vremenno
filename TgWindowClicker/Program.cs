@@ -12,7 +12,7 @@ internal static class Program
     [STAThread]
     static void Main(string[] args)
     {
-        using var mutex = new Mutex(true, @"Local\\TelegramWindowClicker.Singleton", out bool createdNew);
+        using var mutex = new Mutex(true, @"Local\TelegramWindowClicker.Singleton", out bool createdNew);
         if (!createdNew)
             return;
 
@@ -137,7 +137,7 @@ internal sealed class MainForm : Form
     {
         try
         {
-            using var key = Registry.CurrentUser.OpenSubKey(@"Software\\Microsoft\\Windows\\CurrentVersion\\Run", false);
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", false);
             var value = key?.GetValue("TelegramWindowClicker") as string;
             return !string.IsNullOrWhiteSpace(value);
         }
@@ -160,7 +160,7 @@ internal sealed class MainForm : Form
             {
                 string exePath = Environment.ProcessPath
                     ?? throw new InvalidOperationException("Не удалось определить путь к EXE.");
-                key.SetValue("TelegramWindowClicker", $"\\\"{exePath}\\\" --tray");
+                key.SetValue("TelegramWindowClicker", $"\"{exePath}\" --tray");
                 status.Text = "Автозапуск Windows включён.";
             }
             else
@@ -172,7 +172,6 @@ internal sealed class MainForm : Form
         catch (Exception ex)
         {
             status.Text = $"Не удалось изменить автозапуск: {ex.Message}";
-            startWithWindows.CheckedChanged -= (_, _) => SetStartupEnabled(startWithWindows.Checked);
         }
     }
 
