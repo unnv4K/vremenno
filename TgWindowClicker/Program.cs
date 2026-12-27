@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Drawing;
+using Microsoft.Win32;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
@@ -9,10 +10,22 @@ namespace TgWindowClicker;
 internal static class Program
 {
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
-        ApplicationConfiguration.Initialize();
-        Application.Run(new MainForm());
+        using var mutex = new Mutex(true, @"Local\\TelegramWindowClicker.Singleton", out bool createdNew);
+        if (!createdNew)
+            return;
+
+        try
+        {
+            MainForm.StartInTray = args.Any(x => x.Equals("--tray", StringComparison.OrdinalIgnoreCase));
+            ApplicationConfiguration.Initialize();
+            Application.Run(new MainForm());
+        }
+        finally
+        {
+            mutex.ReleaseMutex();
+        }
     }
 }
 
@@ -58,7 +71,11 @@ internal sealed class MainForm : Form
     private readonly Button refreshButton = new() { Text = "Обновить окна", AutoSize = true };
     private readonly Button startButton = new() { Text = "Старт", AutoSize = true, Enabled = false };
     private readonly Button stopButton = new() { Text = "Стоп", AutoSize = true, Enabled = false };
+    private readonly CheckBox startWithWindows = new() { Text = "Запускать с Windows", AutoSize = true, Margin = new Padding(12, 5, 0, 0) };
     private readonly System.Windows.Forms.Timer captureTimer = new() { Interval = 500 };
+    private readonly NotifyIcon trayIcon;
+    private bool allowExit;
+    public static bool StartInTray { get; set; }
     private CancellationTokenSource? clickLoopCts;
     private IntPtr selectedHwnd;
     private uint selectedProcessId;
@@ -83,6 +100,19 @@ internal sealed class MainForm : Form
         top.Controls.Add(windows); top.Controls.Add(refreshButton);
         top.Controls.Add(new Label { Text = "Интервал, сек:", AutoSize = true, Margin = new Padding(14, 7, 5, 0) });
         top.Controls.Add(interval); top.Controls.Add(startButton); top.Controls.Add(stopButton);
+        top.Controls.Add(startWithWindows);
+
+        var trayMenu = new ContextMenuStrip();
+        trayMenu.Items.Add("Открыть", null, (_, _) => RestoreFromTray());
+        trayMenu.Items.Add("Выход", null, (_, _) => ExitApplication());
+        trayIcon = new NotifyIcon
+        {
+            Text = "Telegram Window Clicker",
+            Icon = SystemIcons.Application,
+            ContextMenuStrip = trayMenu,
+            Visible = true
+        };
+        trayIcon.DoubleClick += (_, _) => RestoreFromTray();
 
         var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 42, Padding = new Padding(10, 8, 8, 4), BackColor = Color.FromArgb(37, 40, 46), WrapContents = false };
         bottom.Controls.Add(pointLabel); bottom.Controls.Add(new Label { Text = "   •   ", AutoSize = true }); bottom.Controls.Add(status);
@@ -93,9 +123,92 @@ internal sealed class MainForm : Form
         preview.MouseClick += PreviewClicked;
         startButton.Click += (_, _) => StartClicking();
         stopButton.Click += (_, _) => StopClicking("Остановлено.");
+        startWithWindows.Checked = IsStartupEnabled();
+        startWithWindows.CheckedChanged += (_, _) => SetStartupEnabled(startWithWindows.Checked);
         captureTimer.Tick += (_, _) => CaptureSelectedWindow();
-        FormClosing += (_, _) => { StopClicking("Закрыто."); captureTimer.Stop(); currentFrame?.Dispose(); };
+        Resize += (_, _) => { if (WindowState == FormWindowState.Minimized) HideToTray(); };
+        Shown += (_, _) => { if (StartInTray) HideToTray(); };
+        FormClosing += HandleFormClosing;
+        FormClosed += (_, _) => { trayIcon.Visible = false; trayIcon.Dispose(); captureTimer.Dispose(); currentFrame?.Dispose(); };
         RefreshWindows(); captureTimer.Start();
+    }
+
+    private static bool IsStartupEnabled()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\\Microsoft\\Windows\\CurrentVersion\\Run", false);
+            var value = key?.GetValue("TelegramWindowClicker") as string;
+            return !string.IsNullOrWhiteSpace(value);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void SetStartupEnabled(bool enabled)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\\Microsoft\\Windows\\CurrentVersion\\Run", true)
+                ?? Registry.CurrentUser.CreateSubKey(@"Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+            if (key == null)
+                throw new InvalidOperationException("Не удалось открыть раздел автозапуска.");
+
+            if (enabled)
+            {
+                string exePath = Environment.ProcessPath
+                    ?? throw new InvalidOperationException("Не удалось определить путь к EXE.");
+                key.SetValue("TelegramWindowClicker", $"\\\"{exePath}\\\" --tray");
+                status.Text = "Автозапуск Windows включён.";
+            }
+            else
+            {
+                key.DeleteValue("TelegramWindowClicker", false);
+                status.Text = "Автозапуск Windows выключен.";
+            }
+        }
+        catch (Exception ex)
+        {
+            status.Text = $"Не удалось изменить автозапуск: {ex.Message}";
+            startWithWindows.CheckedChanged -= (_, _) => SetStartupEnabled(startWithWindows.Checked);
+        }
+    }
+
+    private void HideToTray()
+    {
+        Hide();
+        ShowInTaskbar = false;
+        trayIcon.Visible = true;
+    }
+
+    private void RestoreFromTray()
+    {
+        ShowInTaskbar = true;
+        Show();
+        WindowState = FormWindowState.Normal;
+        Activate();
+    }
+
+    private void ExitApplication()
+    {
+        allowExit = true;
+        Close();
+    }
+
+    private void HandleFormClosing(object? sender, FormClosingEventArgs e)
+    {
+        if (!allowExit)
+        {
+            e.Cancel = true;
+            HideToTray();
+            trayIcon.ShowBalloonTip(1500, "Telegram Window Clicker", "Программа продолжает работать в системном трее.", ToolTipIcon.Info);
+            return;
+        }
+
+        StopClicking("Программа завершает работу.");
+        captureTimer.Stop();
     }
 
     private static bool IsTelegramProcess(uint processId, out string processName)
