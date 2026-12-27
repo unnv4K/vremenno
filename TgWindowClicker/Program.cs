@@ -417,8 +417,11 @@ internal sealed class MainForm : Form
             consecutiveFailures++;
             SetStatus($"Windows отклонила сообщение мыши ({consecutiveFailures}/3).");
             if (consecutiveFailures >= 3)
+            {
                 RequestStop("Три ошибки отправки подряд. Клики остановлены, чтобы не создавать ложное ощущение работы.");
-            return false;
+                return false;
+            }
+            return true; // Retry on the next scheduled tick after a transient failure.
         }
 
         consecutiveFailures = 0;
