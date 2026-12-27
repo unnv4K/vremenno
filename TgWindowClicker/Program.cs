@@ -21,6 +21,7 @@ internal sealed class WindowItem
     public IntPtr Handle { get; init; }
     public string Title { get; init; } = "";
     public string ProcessName { get; init; } = "";
+    public uint ProcessId { get; init; }
     public override string ToString() => $"{Title}  [{ProcessName}]";
 }
 
@@ -56,12 +57,17 @@ internal sealed class MainForm : Form
     private readonly Button startButton = new() { Text = "Старт", AutoSize = true, Enabled = false };
     private readonly Button stopButton = new() { Text = "Стоп", AutoSize = true, Enabled = false };
     private readonly System.Windows.Forms.Timer captureTimer = new() { Interval = 500 };
-    private System.Threading.Timer? clickTimer;
+    private CancellationTokenSource? clickLoopCts;
     private IntPtr selectedHwnd;
+    private uint selectedProcessId;
+    private string selectedProcessName = "";
+    private string selectedWindowTitle = "";
     private Bitmap? currentFrame;
     private Point? clickPoint;
     private volatile bool running;
     private int activeIntervalSeconds = 7;
+    private int consecutiveFailures;
+    private DateTime lastClickAt = DateTime.MinValue;
 
     public MainForm()
     {
@@ -129,7 +135,7 @@ internal sealed class MainForm : Form
             var title = sb.ToString();
             if (string.IsNullOrWhiteSpace(title)) title = "Telegram Desktop";
 
-            found.Add(new WindowItem { Handle = hwnd, Title = title, ProcessName = processName });
+            found.Add(new WindowItem { Handle = hwnd, Title = title, ProcessName = processName, ProcessId = processId });
             return true;
         }, IntPtr.Zero);
 
@@ -161,6 +167,10 @@ internal sealed class MainForm : Form
         if (windows.SelectedItem is WindowItem item)
         {
             selectedHwnd = item.Handle;
+            selectedProcessId = item.ProcessId;
+            selectedProcessName = item.ProcessName;
+            selectedWindowTitle = item.Title;
+            consecutiveFailures = 0;
             clickPoint = null;
             pointLabel.Text = "Точка: не выбрана";
             startButton.Enabled = false;
@@ -215,56 +225,187 @@ internal sealed class MainForm : Form
 
     private void StartClicking()
     {
-        if (selectedHwnd == IntPtr.Zero || clickPoint == null || !IsWindow(selectedHwnd)) return;
+        if (selectedHwnd == IntPtr.Zero || clickPoint == null || !IsSelectedTelegramWindowValid())
+        {
+            status.Text = "Окно Telegram недоступно. Обнови список окон и выбери его заново.";
+            return;
+        }
+
         running = true;
+        consecutiveFailures = 0;
         activeIntervalSeconds = (int)interval.Value;
-        clickTimer?.Dispose();
-        clickTimer = new System.Threading.Timer(_ => SendBackgroundClick(), null, activeIntervalSeconds * 1000, activeIntervalSeconds * 1000);
+        clickLoopCts?.Cancel();
+        clickLoopCts?.Dispose();
+        clickLoopCts = new CancellationTokenSource();
+        var token = clickLoopCts.Token;
+
         startButton.Enabled = false;
         stopButton.Enabled = true;
         windows.Enabled = false;
         refreshButton.Enabled = false;
-        status.Text = "Работает. Клик отправляется выбранному окну Telegram.";
-        SendBackgroundClick();
+        interval.Enabled = false;
+        status.Text = "Запущено. Клики отправляются выбранному окну Telegram.";
+        _ = ClickLoopAsync(token);
     }
 
-    private void SendBackgroundClick()
+    private async Task ClickLoopAsync(CancellationToken token)
     {
-        if (!running) return;
-
-        if (selectedHwnd == IntPtr.Zero || clickPoint == null || !IsWindow(selectedHwnd))
+        try
         {
-            if (!IsDisposed && IsHandleCreated)
+            while (!token.IsCancellationRequested && running)
             {
-                try { BeginInvoke(new Action(() => StopClicking("Окно недоступно — остановлено."))); }
-                catch (InvalidOperationException) { }
+                if (!SendBackgroundClick())
+                    return;
+
+                await Task.Delay(TimeSpan.FromSeconds(activeIntervalSeconds), token);
             }
-            return;
         }
-
-        // Convert Telegram client coordinates to screen coordinates.
-        var p = clickPoint.Value;
-        var screenPoint = new POINT(p.X, p.Y);
-        if (!ClientToScreen(selectedHwnd, ref screenPoint)) return;
-
-        // Route the click to the child control under the selected point when possible.
-        IntPtr target = WindowFromPoint(screenPoint);
-        if (target == IntPtr.Zero || (target != selectedHwnd && !IsChild(selectedHwnd, target)))
-            target = selectedHwnd;
-
-        var targetPoint = screenPoint;
-        if (target != selectedHwnd && !ScreenToClient(target, ref targetPoint))
+        catch (OperationCanceledException)
         {
-            target = selectedHwnd;
-            targetPoint = new POINT(p.X, p.Y);
+            // Normal stop.
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Сбой цикла кликов: {ex.Message}");
+            RequestStop("Цикл кликов аварийно остановлен. Подробности — в статусе.");
+        }
+    }
+
+    private bool IsSelectedTelegramWindowValid()
+    {
+        if (selectedHwnd == IntPtr.Zero || !IsWindow(selectedHwnd))
+            return false;
+
+        GetWindowThreadProcessId(selectedHwnd, out uint actualProcessId);
+        if (actualProcessId == 0 || actualProcessId != selectedProcessId)
+            return false;
+
+        return IsTelegramProcess(actualProcessId, out string actualName)
+            && actualName.Equals(selectedProcessName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool TryReattachSelectedWindow()
+    {
+        var candidates = new List<WindowItem>();
+
+        EnumWindows((hwnd, _) =>
+        {
+            if (!IsWindowVisible(hwnd))
+                return true;
+
+            GetWindowThreadProcessId(hwnd, out uint processId);
+            if (!IsTelegramProcess(processId, out string processName)
+                || !processName.Equals(selectedProcessName, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            if (!GetClientRect(hwnd, out var rect)
+                || rect.Right - rect.Left < 150 || rect.Bottom - rect.Top < 120)
+                return true;
+
+            var sb = new StringBuilder(512);
+            GetWindowText(hwnd, sb, sb.Capacity);
+            var title = string.IsNullOrWhiteSpace(sb.ToString()) ? "Telegram Desktop" : sb.ToString();
+            candidates.Add(new WindowItem
+            {
+                Handle = hwnd,
+                Title = title,
+                ProcessName = processName,
+                ProcessId = processId
+            });
+            return true;
+        }, IntPtr.Zero);
+
+        // First choice: same process instance. If Telegram restarted, only reattach
+        // automatically when the title matches uniquely or there is exactly one candidate.
+        var sameProcess = candidates.Where(x => x.ProcessId == selectedProcessId).ToList();
+        WindowItem? match = sameProcess.Count == 1 ? sameProcess[0] : null;
+
+        if (match == null)
+        {
+            var sameTitle = candidates
+                .Where(x => x.Title.Equals(selectedWindowTitle, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            if (sameTitle.Count == 1)
+                match = sameTitle[0];
+            else if (candidates.Count == 1)
+                match = candidates[0];
         }
 
-        IntPtr lp = (IntPtr)(((targetPoint.Y & 0xFFFF) << 16) | (targetPoint.X & 0xFFFF));
-        PostMessage(target, WM_MOUSEMOVE, IntPtr.Zero, lp);
-        PostMessage(target, WM_LBUTTONDOWN, (IntPtr)MK_LBUTTON, lp);
-        PostMessage(target, WM_LBUTTONUP, IntPtr.Zero, lp);
+        if (match == null)
+            return false;
 
-        SetStatus($"Последний клик: {DateTime.Now:HH:mm:ss}. Следующий через {activeIntervalSeconds} с.");
+        selectedHwnd = match.Handle;
+        selectedProcessId = match.ProcessId;
+        selectedWindowTitle = match.Title;
+        consecutiveFailures = 0;
+        SetStatus("Окно Telegram переподключено. Продолжаю работу.");
+        return true;
+    }
+
+    private bool SendBackgroundClick()
+    {
+        if (!running)
+            return false;
+
+        if (!IsSelectedTelegramWindowValid() && !TryReattachSelectedWindow())
+        {
+            RequestStop("Окно Telegram потеряно или неоднозначно. Обнови список окон и выбери его заново.");
+            return false;
+        }
+
+        if (clickPoint == null || !GetClientRect(selectedHwnd, out var rect))
+        {
+            RequestStop("Не удалось получить область окна Telegram. Клики остановлены.");
+            return false;
+        }
+
+        var p = clickPoint.Value;
+        if (p.X < 0 || p.Y < 0 || p.X >= rect.Right - rect.Left || p.Y >= rect.Bottom - rect.Top)
+        {
+            RequestStop("Выбранная точка больше не находится внутри окна. Выбери её заново.");
+            return false;
+        }
+
+        // Send to the Telegram top-level window in its client coordinates.
+        // Do not use WindowFromPoint: when Telegram is covered, it returns the
+        // foreground application's window and breaks background targeting.
+        IntPtr lp = (IntPtr)(((p.Y & 0xFFFF) << 16) | (p.X & 0xFFFF));
+        bool move = PostMessage(selectedHwnd, WM_MOUSEMOVE, IntPtr.Zero, lp);
+        bool down = PostMessage(selectedHwnd, WM_LBUTTONDOWN, (IntPtr)MK_LBUTTON, lp);
+        bool up = PostMessage(selectedHwnd, WM_LBUTTONUP, IntPtr.Zero, lp);
+
+        if (!move || !down || !up)
+        {
+            consecutiveFailures++;
+            SetStatus($"Windows отклонила сообщение мыши ({consecutiveFailures}/3).");
+            if (consecutiveFailures >= 3)
+                RequestStop("Три ошибки отправки подряд. Клики остановлены, чтобы не создавать ложное ощущение работы.");
+            return false;
+        }
+
+        consecutiveFailures = 0;
+        lastClickAt = DateTime.Now;
+        SetStatus($"Сообщения мыши отправлены: {lastClickAt:HH:mm:ss}. Следующая попытка через {activeIntervalSeconds} с.");
+        return true;
+    }
+
+    private void RequestStop(string message)
+    {
+        if (IsDisposed || !IsHandleCreated)
+            return;
+
+        try
+        {
+            if (InvokeRequired)
+                BeginInvoke(new Action(() => StopClicking(message)));
+            else
+                StopClicking(message);
+        }
+        catch (InvalidOperationException)
+        {
+            // The form is already closing.
+        }
     }
 
     private void SetStatus(string message)
@@ -281,12 +422,14 @@ internal sealed class MainForm : Form
     private void StopClicking(string message)
     {
         running = false;
-        clickTimer?.Dispose();
-        clickTimer = null;
+        clickLoopCts?.Cancel();
+        clickLoopCts?.Dispose();
+        clickLoopCts = null;
         stopButton.Enabled = false;
         startButton.Enabled = selectedHwnd != IntPtr.Zero && clickPoint != null;
         windows.Enabled = true;
         refreshButton.Enabled = true;
+        interval.Enabled = true;
         status.Text = message;
     }
 }
