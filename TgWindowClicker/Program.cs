@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Drawing;
+using System.IO;
 using Microsoft.Win32;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -62,6 +63,10 @@ internal sealed class MainForm : Form
     private const uint WM_MOUSEMOVE = 0x0200, WM_LBUTTONDOWN = 0x0201, WM_LBUTTONUP = 0x0202;
     private const int MK_LBUTTON = 0x0001;
     private static readonly uint OwnProcessId = (uint)Environment.ProcessId;
+    private static readonly string LogDirectory = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "TelegramWindowClicker");
+    private static readonly string LogPath = Path.Combine(LogDirectory, "clicker.log");
 
     private readonly ComboBox windows = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 390 };
     private readonly PictureBox preview = new() { Dock = DockStyle.Fill, BackColor = Color.FromArgb(22, 24, 28), SizeMode = PictureBoxSizeMode.Zoom, Cursor = Cursors.Cross };
@@ -104,6 +109,7 @@ internal sealed class MainForm : Form
 
         var trayMenu = new ContextMenuStrip();
         trayMenu.Items.Add("Открыть", null, (_, _) => RestoreFromTray());
+        trayMenu.Items.Add("Открыть журнал", null, (_, _) => OpenLogFolder());
         trayMenu.Items.Add("Выход", null, (_, _) => ExitApplication());
         trayIcon = new NotifyIcon
         {
@@ -131,6 +137,33 @@ internal sealed class MainForm : Form
         FormClosing += HandleFormClosing;
         FormClosed += (_, _) => { trayIcon.Visible = false; trayIcon.Dispose(); captureTimer.Dispose(); currentFrame?.Dispose(); };
         RefreshWindows(); captureTimer.Start();
+        WriteLog("Программа запущена.");
+    }
+
+    private static void WriteLog(string message)
+    {
+        try
+        {
+            Directory.CreateDirectory(LogDirectory);
+            File.AppendAllText(LogPath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {message}{Environment.NewLine}");
+        }
+        catch
+        {
+            // Logging must never crash the clicker.
+        }
+    }
+
+    private void OpenLogFolder()
+    {
+        try
+        {
+            Directory.CreateDirectory(LogDirectory);
+            Process.Start(new ProcessStartInfo { FileName = LogDirectory, UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            status.Text = $"Не удалось открыть журнал: {ex.Message}";
+        }
     }
 
     private static bool IsStartupEnabled()
@@ -162,16 +195,19 @@ internal sealed class MainForm : Form
                     ?? throw new InvalidOperationException("Не удалось определить путь к EXE.");
                 key.SetValue("TelegramWindowClicker", $"\"{exePath}\" --tray");
                 status.Text = "Автозапуск Windows включён.";
+                WriteLog("Автозапуск Windows включён.");
             }
             else
             {
                 key.DeleteValue("TelegramWindowClicker", false);
                 status.Text = "Автозапуск Windows выключен.";
+                WriteLog("Автозапуск Windows выключен.");
             }
         }
         catch (Exception ex)
         {
             status.Text = $"Не удалось изменить автозапуск: {ex.Message}";
+            WriteLog($"Ошибка настройки автозапуска: {ex}");
         }
     }
 
@@ -208,6 +244,7 @@ internal sealed class MainForm : Form
 
         allowExit = true;
         StopClicking("Программа завершает работу.");
+        WriteLog("Программа завершает работу.");
         captureTimer.Stop();
     }
 
@@ -360,6 +397,7 @@ internal sealed class MainForm : Form
         refreshButton.Enabled = false;
         interval.Enabled = false;
         status.Text = "Запущено. Клики отправляются выбранному окну Telegram.";
+        WriteLog($"Цикл запущен. PID={selectedProcessId}, окно={selectedWindowTitle}, точка={clickPoint.Value.X},{clickPoint.Value.Y}, интервал={activeIntervalSeconds}с.");
         _ = ClickLoopAsync(token);
     }
 
@@ -381,6 +419,7 @@ internal sealed class MainForm : Form
         }
         catch (Exception ex)
         {
+            WriteLog($"Критическая ошибка цикла кликов: {ex}");
             SetStatus($"Сбой цикла кликов: {ex.Message}");
             RequestStop("Цикл кликов аварийно остановлен. Подробности — в статусе.");
         }
@@ -454,6 +493,7 @@ internal sealed class MainForm : Form
         selectedProcessId = match.ProcessId;
         selectedWindowTitle = match.Title;
         consecutiveFailures = 0;
+        WriteLog($"Окно Telegram переподключено: PID={selectedProcessId}, HWND={selectedHwnd}.");
         SetStatus("Окно Telegram переподключено. Продолжаю работу.");
         return true;
     }
@@ -528,6 +568,7 @@ internal sealed class MainForm : Form
         if (!move || !down || !up)
         {
             consecutiveFailures++;
+            WriteLog($"Windows отклонила сообщение мыши. Серия ошибок: {consecutiveFailures}/3.");
             SetStatus($"Windows отклонила сообщение мыши ({consecutiveFailures}/3).");
             if (consecutiveFailures >= 3)
             {
@@ -545,6 +586,7 @@ internal sealed class MainForm : Form
 
     private void RequestStop(string message)
     {
+        WriteLog($"Запрошена остановка: {message}");
         if (IsDisposed || !IsHandleCreated)
             return;
 
@@ -574,6 +616,8 @@ internal sealed class MainForm : Form
 
     private void StopClicking(string message)
     {
+        if (running)
+            WriteLog($"Цикл остановлен: {message}");
         running = false;
         clickLoopCts?.Cancel();
         clickLoopCts?.Dispose();
