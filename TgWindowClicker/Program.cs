@@ -38,6 +38,8 @@ internal sealed class MainForm : Form
     [DllImport("user32.dll")] private static extern bool ScreenToClient(IntPtr hwnd, ref POINT point);
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT point);
     [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr child);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumWindowsProc callback, IntPtr extra);
     [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
 
@@ -367,13 +369,48 @@ internal sealed class MainForm : Form
             return false;
         }
 
-        // Send to the Telegram top-level window in its client coordinates.
-        // Do not use WindowFromPoint: when Telegram is covered, it returns the
-        // foreground application's window and breaks background targeting.
-        IntPtr lp = (IntPtr)(((p.Y & 0xFFFF) << 16) | (p.X & 0xFFFF));
-        bool move = PostMessage(selectedHwnd, WM_MOUSEMOVE, IntPtr.Zero, lp);
-        bool down = PostMessage(selectedHwnd, WM_LBUTTONDOWN, (IntPtr)MK_LBUTTON, lp);
-        bool up = PostMessage(selectedHwnd, WM_LBUTTONUP, IntPtr.Zero, lp);
+        // Resolve the child control geometrically, not with WindowFromPoint.
+        // WindowFromPoint sees the foreground app when Telegram is covered.
+        var screenPoint = new POINT(p.X, p.Y);
+        if (!ClientToScreen(selectedHwnd, ref screenPoint))
+        {
+            RequestStop("Не удалось преобразовать координаты клика. Клики остановлены.");
+            return false;
+        }
+
+        IntPtr target = selectedHwnd;
+        long bestArea = long.MaxValue;
+        EnumChildWindows(selectedHwnd, (child, _) =>
+        {
+            if (!IsWindowVisible(child) || !GetWindowRect(child, out var childRect))
+                return true;
+
+            if (screenPoint.X < childRect.Left || screenPoint.X >= childRect.Right
+                || screenPoint.Y < childRect.Top || screenPoint.Y >= childRect.Bottom)
+                return true;
+
+            long area = (long)(childRect.Right - childRect.Left) * (childRect.Bottom - childRect.Top);
+            if (area > 0 && area < bestArea)
+            {
+                bestArea = area;
+                target = child;
+            }
+            return true;
+        }, IntPtr.Zero);
+
+        var targetPoint = screenPoint;
+        if (target != selectedHwnd && !ScreenToClient(target, ref targetPoint))
+        {
+            RequestStop("Не удалось преобразовать координаты дочернего элемента. Клики остановлены.");
+            return false;
+        }
+        if (target == selectedHwnd)
+            targetPoint = new POINT(p.X, p.Y);
+
+        IntPtr lp = (IntPtr)(((targetPoint.Y & 0xFFFF) << 16) | (targetPoint.X & 0xFFFF));
+        bool move = PostMessage(target, WM_MOUSEMOVE, IntPtr.Zero, lp);
+        bool down = PostMessage(target, WM_LBUTTONDOWN, (IntPtr)MK_LBUTTON, lp);
+        bool up = PostMessage(target, WM_LBUTTONUP, IntPtr.Zero, lp);
 
         if (!move || !down || !up)
         {
